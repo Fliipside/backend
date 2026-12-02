@@ -235,7 +235,7 @@ python -m app.workers.voice_analysis
   sudo nginx -t && sudo systemctl reload nginx
   ```
 
-- **backend 설정**: 서버 compose의 backend는 `env_file: .env`로 서버 `.env`를 읽습니다. 서버 `.env`에 `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`이 있으므로 `LIVEKIT_URL=wss://livekit.flipside.o-r.kr`도 함께 있어야 합니다. 없으면 이 API가 들어간 이미지가 배포될 때 backend가 시작되지 않습니다.
+- **backend 설정**: backend는 두 곳에서 설정을 읽습니다. 이미지 안의 `.env`(CI가 GitHub `ENV_FILE` 시크릿으로 만듦)와 서버 compose의 `env_file: .env`(서버 `~/flipside/.env`)입니다. 두 곳 모두에 `LIVEKIT_URL=wss://livekit.flipside.o-r.kr`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` 세 값을 함께 둡니다. 일부만 있으면 backend가 시작되지 않고(CI 배포의 헬스 체크도 실패), 모두 없으면 토큰 API가 `503`을 반환합니다. 서버 `.env`를 고친 뒤에는 `docker compose up -d --force-recreate backend`로 반영합니다(`restart`로는 `env_file`을 다시 읽지 않습니다).
 - **LiveKit 설정 변경**: CI는 LiveKit과 nginx 설정을 배포하지 않습니다. 설정 파일을 고치면 서버에 직접 복사한 뒤 `docker compose up -d --force-recreate livekit`으로 반영합니다. 진행 중인 통화는 끊깁니다.
 - **TURN**: 쓰지 않습니다. 443 외 포트가 모두 막힌 망에서는 접속하지 못합니다.
 
@@ -317,11 +317,19 @@ docker run --rm -p 8000:8000 flipside-backend
 
 ## HTTPS 프록시 (nginx)
 
-외부 요청은 서버의 nginx가 80/443에서 받아 TLS를 종료하고 backend 컨테이너(`127.0.0.1:8000`)로 넘깁니다. 인증서는 certbot이 Let's Encrypt에서 발급해 자동으로 갱신하고, http 요청은 https로 리다이렉트됩니다. 설정은 [deploy/nginx/flipside.conf](deploy/nginx/flipside.conf)에 있습니다.
+외부 요청은 서버의 nginx가 80/443에서 받아 TLS를 종료하고 경로에 따라 넘깁니다. 인증서는 certbot이 Let's Encrypt에서 발급해 자동으로 갱신하고, http 요청은 https로 리다이렉트됩니다. 설정은 [deploy/nginx/flipside.conf](deploy/nginx/flipside.conf)와 [deploy/nginx/default.conf](deploy/nginx/default.conf)에 있습니다.
 
-- 이 nginx는 서버에 직접 설치돼 있고 다른 서비스도 함께 씁니다. 이 저장소는 `www.flipside.o-r.kr`의 `server` 블록만 관리합니다.
-- nginx 설정은 CI가 배포하지 않습니다. 파일을 고치면 서버의 `/etc/nginx/sites-available/flipside.conf`에 직접 복사한 뒤 `sudo nginx -t && sudo systemctl reload nginx`로 반영합니다.
-- 경로를 추가할 때는 `location` 블록을, 서브도메인을 추가할 때는 `server` 블록을 추가합니다. 예시는 설정 파일의 주석에 있습니다.
+| 경로 (`www.flipside.o-r.kr`) | 넘기는 곳 |
+| --- | --- |
+| `/api/` | backend 컨테이너 `127.0.0.1:8000` |
+| `/health` (이 경로만, `location = /health`) | backend 컨테이너 `127.0.0.1:8000` |
+| 그 외 `/` | 프론트 `127.0.0.1:3000` |
+
+- 이 nginx는 서버에 직접 설치돼 있고 다른 서비스도 함께 씁니다. 이 저장소는 `www.flipside.o-r.kr`(`flipside.conf`), `livekit.flipside.o-r.kr`(`livekit.conf`), http 기본 서버(`default.conf`)만 관리합니다.
+- `default.conf`는 80 포트의 `default_server`입니다. 등록된 도메인이 아닌 http 요청(IP 직접 접속, www 없는 주소 등)은 응답 없이 끊습니다(`return 444`).
+- 443용 기본 서버는 두지 않습니다. 서버 nginx가 1.18.0이라 `ssl_reject_handshake`를 쓸 수 없습니다. 그래서 `https://<IP>`처럼 등록되지 않은 이름으로 들어온 https 요청은 443을 듣는 첫 `server` 블록(`flipside.conf`)이 받습니다.
+- nginx 설정은 CI가 배포하지 않습니다. 파일을 고치면 서버의 `/etc/nginx/sites-available/`에 직접 복사한 뒤 `sudo nginx -t && sudo systemctl reload nginx`로 반영합니다.
+- 경로를 추가할 때는 `flipside.conf`에 `location` 블록을, 서브도메인을 추가할 때는 `server` 블록(+ 인증서)을 추가합니다. 웹소켓은 공통 `Upgrade`/`Connection` 헤더로 이미 통과하며, 연결을 오래 유지하는 경로만 그 `location`에서 `proxy_read_timeout`을 늘립니다.
 - 업로드 크기 상한(`client_max_body_size`)은 `VOICE_RECORDING_MAX_BYTES`에 맞춰 두었습니다. 그 값을 올리면 여기도 함께 올립니다.
 
 처음 설치할 때는 인증서를 먼저 발급합니다. 설정 파일이 인증서 경로를 참조하므로 순서를 바꾸면 nginx가 설정 검사에서 실패합니다.
@@ -329,8 +337,31 @@ docker run --rm -p 8000:8000 flipside-backend
 ```bash
 sudo apt install -y certbot python3-certbot-nginx
 sudo certbot certonly --nginx -d www.flipside.o-r.kr --deploy-hook "systemctl reload nginx"
-sudo cp flipside.conf /etc/nginx/sites-available/flipside.conf
-sudo ln -s /etc/nginx/sites-available/flipside.conf /etc/nginx/sites-enabled/flipside.conf
+```
+
+### 서버 설정 교체 순서
+
+서버의 기존 `default`, `flipside.conf`를 `/etc/nginx/backup`에 백업한 뒤 교체합니다. 백업은 `sites-enabled` 안에 두지 않습니다. nginx가 `sites-enabled/*`를 모두 읽으므로 그 안에 두면 같은 설정이 두 번 올라갑니다.
+
+> ⚠️ 교체 전 서버의 `default`는 예전 http 설정입니다. 80 포트 `default_server`로 `/api/`, `/health`는 8000, 나머지는 3000으로 넘깁니다. 교체하면 `http://<서버 IP>`나 `http://flipside.o-r.kr`(www 없음)처럼 등록된 도메인이 아닌 주소로 접속하던 클라이언트는 응답 없이 끊깁니다. 앱·프론트·외부 연동의 접속 주소가 모두 `https://www.flipside.o-r.kr`인지 먼저 확인합니다.
+
+```bash
+# 저장소의 deploy/nginx/flipside.conf, default.conf를 서버 홈(~)에 올려 둔 상태에서
+sudo mkdir -p /etc/nginx/backup
+sudo cp -a /etc/nginx/sites-available/default      /etc/nginx/backup/default.$(date +%Y%m%d%H%M%S)
+sudo cp -a /etc/nginx/sites-available/flipside.conf /etc/nginx/backup/flipside.conf.$(date +%Y%m%d%H%M%S)
+
+sudo cp ~/flipside.conf /etc/nginx/sites-available/flipside.conf
+sudo cp ~/default.conf  /etc/nginx/sites-available/default
+ls -l /etc/nginx/sites-enabled/   # default, flipside.conf, livekit.conf 링크가 있는지 확인
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+`nginx -t`가 실패하면 reload하지 말고 백업으로 되돌립니다.
+
+```bash
+sudo cp /etc/nginx/backup/default.<시각>       /etc/nginx/sites-available/default
+sudo cp /etc/nginx/backup/flipside.conf.<시각> /etc/nginx/sites-available/flipside.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
