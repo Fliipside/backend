@@ -184,19 +184,24 @@ python -m app.workers.voice_analysis
 
 ## 실시간 통화 (LiveKit)
 
-사용자 간 음성·영상 통화는 자체 호스팅 [LiveKit](https://docs.livekit.io/home/self-hosting/deployment/) 서버를 거칩니다. backend는 미디어를 다루지 않고, 로그인한 사용자에게 방 입장용 토큰만 발급합니다.
+사용자 간 음성·영상 통화는 자체 호스팅 [LiveKit](https://docs.livekit.io/home/self-hosting/deployment/) 서버를 거칩니다. backend는 미디어를 다루지 않고, 방 입장용 토큰만 발급합니다. 화상미팅은 로그인한 사용자가 만들고, 회원가입하지 않은 사람도 초대코드로 참여할 수 있습니다.
 
 ```text
-앱 → POST /api/v1/livekit/token  (room_name)
-       로그인 확인 → LIVEKIT_API_SECRET으로 서명한 토큰 발급 → 200 (url, token, room_name, identity, expires_in)
-앱 → 응답의 url(wss://...)과 token으로 LiveKit 서버에 직접 접속
+호스트(로그인) → POST /api/v1/livekit/meetings
+       방 이름·초대코드 생성(Redis 저장) → 201 (invite_code, invite_expires_in, url, token, room_name, identity, expires_in)
+참가자        → POST /api/v1/livekit/meetings/join  (invite_code, name)
+       초대코드 확인 → 그 방의 토큰 발급 → 200 (url, token, room_name, identity, expires_in)
+앱/웹 → 응답의 url(wss://...)과 token으로 LiveKit 서버에 직접 접속
 ```
 
-- **방 이름**: 클라이언트가 정합니다. 영문, 숫자, `-`, `_`만 쓸 수 있고 128자까지입니다. 같은 `room_name`으로 토큰을 받은 사용자끼리 한 방에서 만나며, 방은 첫 입장 때 자동으로 생깁니다.
-- **⚠️ 입장 제한 없음**: 로그인한 사용자는 방 이름만 알면 어느 방이든 들어갈 수 있습니다. 누가 어느 방에 들어갈 수 있는지 확인하는 규칙은 아직 없으므로, 방 이름은 추측하기 어려운 값(UUID 등)으로 만들어야 합니다.
-- **참가자 정보**: `identity`는 사용자 id(UUID), 표시 이름은 닉네임입니다. 같은 사용자가 같은 방에 다시 들어가면 LiveKit이 먼저 있던 연결을 끊습니다.
+- **초대코드**: 8자리 영문 대문자·숫자(헷갈리는 `0`·`O`·`1`·`I`·`L` 제외)입니다. 입력할 때 소문자, 앞뒤 공백, 중간의 `-`·공백은 허용합니다. Redis `livekit:invite:{code}`에 방 이름과 호스트 id를 저장하며 `LIVEKIT_INVITE_EXPIRE_SECONDS`(기본 86400초) 뒤 만료됩니다. 없거나 만료된 코드는 `404 MEETING_NOT_FOUND`입니다. 코드는 만료 전까지 여러 번 쓸 수 있습니다.
+- **방 이름**: 미팅을 만들 때 서버가 `meeting-<UUID>`로 정합니다. 클라이언트가 정하지 않습니다.
+- **참가 API 인증**: `Authorization` 헤더 없이 부를 수 있습니다. 비회원은 `name`(1~30자)이 필수이고 `identity`는 입장할 때마다 새로 만드는 `guest-<16자리 hex>`입니다. 로그인한 회원이 헤더를 보내면 `identity`는 사용자 id이고, `name`을 생략하면 닉네임을 씁니다. 헤더를 보냈는데 토큰이 잘못됐으면 비회원으로 넘기지 않고 `401`입니다.
+- **⚠️ 시도 횟수 제한 없음**: 초대코드를 반복해서 넣어 보는 요청을 막는 제한은 아직 없습니다. 코드 경우의 수(약 8.5 × 10^11)와 만료 시간에 기대고 있습니다.
+- **기존 토큰 API**: `POST /api/v1/livekit/token`(로그인 필요, `room_name`을 클라이언트가 정함)은 그대로 남아 있습니다. 로그인한 사용자는 방 이름만 알면 어느 방이든 들어갈 수 있으므로, 미팅 방 이름은 응답으로만 알려 줍니다.
+- **참가자 정보**: 회원의 `identity`는 사용자 id(UUID), 표시 이름은 닉네임입니다. 같은 사용자가 같은 방에 다시 들어가면 LiveKit이 먼저 있던 연결을 끊습니다.
 - **권한**: 발급한 토큰은 그 방 하나에만 입장할 수 있고, 발행·구독·데이터 전송을 모두 허용합니다.
-- **만료**: `LIVEKIT_TOKEN_EXPIRE_SECONDS`(기본 600초)는 토큰으로 입장할 수 있는 기한입니다. 입장한 뒤의 통화 시간은 제한하지 않습니다.
+- **만료**: `LIVEKIT_TOKEN_EXPIRE_SECONDS`(기본 600초)는 토큰으로 입장할 수 있는 기한입니다. 초대코드 만료(`LIVEKIT_INVITE_EXPIRE_SECONDS`)와는 별개입니다. 입장한 뒤의 통화 시간은 제한하지 않습니다.
 - **설정**: `LIVEKIT_URL`(클라이언트가 접속할 `wss://` 주소), `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`(32바이트 이상)을 모두 채웁니다. 일부만 채우면 서버가 시작되지 않고, 모두 비우면 이 API만 `503 SERVICE_UNAVAILABLE`을 반환합니다. 키와 시크릿은 LiveKit 서버의 `LIVEKIT_KEYS`와 같은 값이어야 합니다.
 - **backend 웹소켓**: 두지 않습니다. 시그널링과 미디어는 클라이언트가 LiveKit 서버와 직접 주고받습니다. 상대에게 전화가 왔다고 알리는 기능은 여기에 없습니다.
 
@@ -286,6 +291,8 @@ uvicorn app.main:app --reload
 | `GET /api/v1/images/{image_id}`   | 이미지 정보와 서명 URL 조회 (본인 것만) |
 | `DELETE /api/v1/images/{image_id}` | 이미지 삭제 (본인 것만)              |
 | `POST /api/v1/livekit/token`     | 통화 방 입장용 LiveKit 토큰 발급 (`room_name` 필수, 인증 필요) |
+| `POST /api/v1/livekit/meetings`  | 화상미팅 생성, 201 (초대코드와 호스트 토큰 발급, 인증 필요) |
+| `POST /api/v1/livekit/meetings/join` | 초대코드로 화상미팅 입장 토큰 발급 (`invite_code` 필수, 비회원은 `name` 필수, 인증 선택) |
 | `POST /api/v1/customers`          | 고객 등록, 201 (`company_name`, `name` 필수, 인증 필요) |
 | `GET /api/v1/customers`           | 내가 등록한 고객 목록, 최근 등록 순   |
 | `GET /api/v1/customers/{customer_id}` | 고객 단건 조회 (본인 것만)        |
