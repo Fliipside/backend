@@ -93,3 +93,23 @@ async def get_current_user(
     if not user.is_active:
         raise InactiveUserError
     return user
+
+
+async def get_optional_user(
+    request: Request,
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None,
+        Depends(bearer_scheme),
+    ],
+    settings: Annotated[Settings, Depends(get_settings_from_app)],
+) -> User | None:
+    """Return the logged-in user, or None when no Authorization header is sent.
+
+    A header that is sent but invalid is still rejected with 401, so a member
+    whose login expired is not silently treated as a guest.
+    """
+    if credentials is None:
+        return None
+    sessionmaker = get_db_sessionmaker(request)
+    async with sessionmaker() as session:
+        return await get_current_user(credentials, settings, session)

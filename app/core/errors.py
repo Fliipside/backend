@@ -167,6 +167,15 @@ class InvalidRequestError(AppError):
                 message=message,
             )
 
+class MeetingNotFoundError(AppError):
+
+    def __init__(self) -> None:
+        super().__init__(
+                status_code=404,
+                code="MEETING_NOT_FOUND",
+                message="초대코드가 올바르지 않거나 만료되었습니다.",
+            )
+
 class ServiceNotConfiguredError(AppError):
 
     def __init__(self, service: str) -> None:
