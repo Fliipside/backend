@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     livekit_api_key: str = ""
     livekit_api_secret: SecretStr = SecretStr("")
     livekit_token_expire_seconds: int = Field(default=600, gt=0)
+    livekit_invite_expire_seconds: int = Field(default=86400, gt=0)
     find_id_phone_daily_limit: int = Field(default=5, gt=0)
     find_id_ip_hourly_limit: int = Field(default=20, gt=0)
 
