@@ -603,3 +603,60 @@ def test_new_endpoints_require_login(client: TestClient) -> None:
         ("post", "/api/v1/customers/1/deals"),
     ]:
         assert getattr(client, method)(url).status_code == 401
+
+
+def test_import_skips_a_row_with_a_nul_character_and_keeps_the_rest(client: TestClient) -> None:
+    headers = auth_header(client)
+
+    response = import_rows(
+        client,
+        headers,
+        [
+            {"company_name": "에버\u0000라인", "name": "정지훈"},
+            {"company_name": "모노스튜디오", "name": "한소희", "extra": {"비고": "보류\u0000"}},
+            {"company_name": "루미나헬스", "name": "오세린"},
+        ],
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert [c["company_name"] for c in data["created"]] == ["루미나헬스"]
+    assert [s["index"] for s in data["skipped"]] == [0, 1]
+    assert data["skipped"][0]["reason"] == "고객사 값이 올바르지 않아요"
+
+
+def test_nul_characters_are_rejected_when_adding_or_changing_a_customer(client: TestClient) -> None:
+    headers = auth_header(client)
+    created = create(client, headers).json()["data"]
+
+    added = client.post(
+        "/api/v1/customers",
+        headers=headers,
+        json={"company_name": "노바테크", "name": "김\u0000민준"},
+    )
+    changed = client.patch(
+        f"/api/v1/customers/{created['customer_id']}",
+        headers=headers,
+        json={"email": "a\u0000@b.kr"},
+    )
+
+    assert added.status_code == 422
+    assert changed.status_code == 422
+
+
+def test_extra_names_that_match_after_trimming_are_rejected(client: TestClient) -> None:
+    headers = auth_header(client)
+
+    added = client.post(
+        "/api/v1/customers",
+        headers=headers,
+        json={"company_name": "노바테크", "name": "김민준", "extra": {"지역": "서울", " 지역 ": "부산"}},
+    )
+    imported = import_rows(
+        client,
+        headers,
+        [{"company_name": "에버라인", "name": "정지훈", "extra": {"비고": "a", "비고 ": "b"}}],
+    )
+
+    assert added.status_code == 422
+    assert imported.json()["data"]["skipped"] == [{"index": 0, "reason": "추가 정보 값이 올바르지 않아요"}]

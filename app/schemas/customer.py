@@ -16,6 +16,8 @@ def _text(max_length: int, min_length: int = 0) -> StringConstraints:
         strip_whitespace=True,
         min_length=min_length,
         max_length=max_length,
+        # PostgreSQL은 NUL 문자(\x00)를 저장하지 못한다. 저장할 때 500이 나지 않게 검증에서 막는다.
+        pattern=r"^[^\x00]*$",
     )
 
 
@@ -32,17 +34,27 @@ Phone = Annotated[
 Email = Annotated[
     Annotated[
         str,
-        StringConstraints(strip_whitespace=True, max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$"),
+        StringConstraints(strip_whitespace=True, max_length=320, pattern=r"^[^\s@\x00]+@[^\s@\x00]+\.[^\s@\x00]+$"),
     ]
     | None,
     BeforeValidator(_blank_to_none),
 ]
 # 관계 단계는 화면 글자가 아니라 코드로 저장한다. 화면이 관계 형성 / 제안 검토 / 협상 중으로 보여 준다.
 CustomerStage = Literal["relationship", "proposal", "negotiation"]
+def _distinct_extra_names(value: object) -> object:
+    # 이름은 앞뒤 공백을 떼고 저장하므로 "지역"과 " 지역 "은 같은 이름이 된다. 한 값이 조용히 사라지지 않게 거부한다.
+    if isinstance(value, dict):
+        names = [k.strip() for k in value if isinstance(k, str)]
+        if len(set(names)) != len(names):
+            raise ValueError("extra names must stay distinct after trimming spaces")
+    return value
+
+
 # 엑셀에서 Flipside 항목에 맞지 않는 열: {열 이름: 값}.
 Extra = Annotated[
     dict[Annotated[str, _text(100, min_length=1)], Annotated[str, _text(1000)]],
     Field(max_length=50),
+    BeforeValidator(_distinct_extra_names),
 ]
 
 _REQUIRED_FIELDS = ("company_name", "name")
