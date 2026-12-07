@@ -173,13 +173,21 @@ python -m app.workers.voice_analysis
 앱 → GET   /api/v1/customers                → 본인이 등록한 고객 전체, 최근 등록 순
 앱 → GET   /api/v1/customers/{customer_id}  (본인 것만)
 앱 → PATCH /api/v1/customers/{customer_id}  (본인 것만) → 보낸 항목만 수정
+앱 → DELETE /api/v1/customers/{customer_id} (본인 것만) → 고객과 거래 이력 삭제
+앱 → POST  /api/v1/customers/import         → 최대 1,000명을 한 번에 저장 → 추가된 고객 + 건너뛴 줄과 이유
+앱 → GET/POST /api/v1/customers/{customer_id}/deals (본인 것만) → 수주·실패 이력 조회·추가
 ```
 
 - **id**: 사용자 id는 UUID지만 고객 id(`customer_id`)는 자동 증가 정수입니다.
-- **항목**: `company_name`(필수, 100자), `industry`(100자), `name`(필수, 50자), `department`(100자), `title`(50자). 앞뒤 공백은 떼고 저장합니다. 선택 항목은 빼거나 `null`, 빈 문자열로 보내면 `null`로 저장합니다.
-- **수정**: 본문에 넣은 항목만 바뀝니다. 선택 항목은 `null`이나 빈 문자열을 보내 비울 수 있고, 필수 항목에 `null`이나 빈 값을 보내면 `422`입니다.
+- **항목**: `company_name`(필수, 100자), `industry`(100자), `name`(필수, 50자), `department`(100자), `title`(50자), `phone`(30자, 숫자·`+`·`-`·공백·괄호), `email`(320자, 이메일 형식). 앞뒤 공백은 떼고 저장합니다. 선택 항목은 빼거나 `null`, 빈 문자열로 보내면 `null`로 저장합니다.
+- **관계 단계** `stage`: 코드로 저장합니다. `relationship`(관계 형성, 기본값) · `proposal`(제안 검토) · `negotiation`(협상 중). 한글 이름은 화면이 붙입니다.
+- **추가 정보** `extra`: 엑셀에서 Flipside 항목에 맞지 않는 열을 `{열 이름: 값}`으로 보관합니다(최대 50개, 이름 100자, 값 1,000자). 기본값은 `{}`입니다.
+- **수정**: 본문에 넣은 항목만 바뀝니다. 선택 항목은 `null`이나 빈 문자열을 보내 비울 수 있고, 필수 항목·`stage`·`extra`에 `null`이나 빈 값을 보내면 `422`입니다. `extra`는 보낸 값으로 통째로 바뀝니다.
 - **소유자**: 로그인한 사용자가 등록한 고객만 다룹니다. 없는 id와 다른 사용자의 고객 id는 똑같이 `404 CUSTOMER_NOT_FOUND`입니다. 사용자를 삭제하면 그 사용자의 고객도 함께 삭제됩니다.
-- **목록**: 한 번에 전부 돌려줍니다. 검색, 페이지 나누기, 삭제 API는 아직 없습니다.
+- **목록**: 한 번에 전부 돌려줍니다. 검색, 페이지 나누기는 아직 없습니다.
+- **삭제**: 고객을 지우면 그 고객의 거래 이력도 함께 지워집니다.
+- **가져오기** (`POST /customers/import`, 본문 `{"customers": [...]}`, 1~1,000줄): 줄 하나의 모양은 등록과 같고, 거래가 있으면 `deal: {outcome, amount, reason, closed_on}`을 붙입니다. 줄마다 검사해 문제 있는 줄만 건너뛰고, 응답의 `skipped`에 그 줄의 위치(`index`, 0부터)와 이유를 줍니다. 이미 내 고객이거나(같은 회사·담당자, 둘 다 이메일이 있으면 이메일까지 같을 때) 앞줄과 겹치면 건너뜁니다. 남은 줄은 한 번에 저장합니다.
+- **거래 이력** (`customer_deals`): `outcome`은 `won`(수주) 또는 `lost`(실패), `amount`는 **원 단위** 정수(화면은 만 원으로 표시), `reason`(500자), `closed_on`(날짜). 최근 등록 순으로 돌려줍니다.
 
 
 ## 실시간 통화 (LiveKit)
@@ -297,6 +305,10 @@ uvicorn app.main:app --reload
 | `GET /api/v1/customers`           | 내가 등록한 고객 목록, 최근 등록 순   |
 | `GET /api/v1/customers/{customer_id}` | 고객 단건 조회 (본인 것만)        |
 | `PATCH /api/v1/customers/{customer_id}` | 고객 수정, 보낸 항목만 (본인 것만) |
+| `DELETE /api/v1/customers/{customer_id}` | 고객 삭제, 거래 이력 함께 (본인 것만) |
+| `POST /api/v1/customers/import`   | 고객 여러 명 가져오기 (최대 1,000명, 건너뛴 줄과 이유 응답) |
+| `GET /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 목록 (본인 것만) |
+| `POST /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 추가, 201 (본인 것만) |
 | `POST /api/v1/relationship/infer` | 미구현 (501)                          |
 
 인증이 필요한 API는 `app/api/deps.py`의 `get_current_user` 의존성을 사용합니다.
