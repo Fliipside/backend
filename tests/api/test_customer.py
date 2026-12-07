@@ -360,3 +360,246 @@ def test_patch_with_empty_body_changes_nothing(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json()["data"] == created
+
+
+# --- contact, stage and extra columns ---
+
+
+def test_create_and_read_contact_stage_and_extra(client: TestClient) -> None:
+    headers = auth_header(client)
+    created = create(
+        client,
+        headers,
+        phone=" 010-2345-6789 ",
+        email="jh.jung@everline.co.kr",
+        stage="proposal",
+        extra={"지역": "서울", "비고": "ERP 연동이 선정 이유"},
+    ).json()["data"]
+
+    assert created["phone"] == "010-2345-6789"
+    assert created["email"] == "jh.jung@everline.co.kr"
+    assert created["stage"] == "proposal"
+    assert created["extra"] == {"지역": "서울", "비고": "ERP 연동이 선정 이유"}
+    fetched = client.get(f"/api/v1/customers/{created['customer_id']}", headers=headers)
+    assert fetched.json()["data"] == created
+
+
+def test_new_fields_default_to_first_stage_and_empty(client: TestClient) -> None:
+    data = create(client, auth_header(client)).json()["data"]
+
+    assert data["phone"] is None
+    assert data["email"] is None
+    assert data["stage"] == "relationship"
+    assert data["extra"] == {}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"phone": "전화번호"},
+        {"email": "not-an-email"},
+        {"stage": "제안 검토"},
+        {"extra": {"": "이름 없는 열"}},
+        {"extra": {f"열{i}": "값" for i in range(51)}},
+    ],
+)
+def test_create_rejects_bad_contact_stage_or_extra(client: TestClient, overrides: dict) -> None:
+    response = create(client, auth_header(client), **overrides)
+
+    assert response.status_code == 422
+
+
+def test_patch_changes_stage_contact_and_replaces_extra(client: TestClient) -> None:
+    headers = auth_header(client)
+    customer_id = create(client, headers, extra={"지역": "서울"}).json()["data"]["customer_id"]
+
+    response = client.patch(
+        f"/api/v1/customers/{customer_id}",
+        headers=headers,
+        json={"stage": "negotiation", "phone": "010-9999-0000", "extra": {"지역": "부산"}},
+    )
+
+    data = response.json()["data"]
+    assert data["stage"] == "negotiation"
+    assert data["phone"] == "010-9999-0000"
+    assert data["extra"] == {"지역": "부산"}
+
+
+@pytest.mark.parametrize("field", ["stage", "extra"])
+def test_patch_rejects_null_stage_or_extra(client: TestClient, field: str) -> None:
+    headers = auth_header(client)
+    customer_id = create(client, headers).json()["data"]["customer_id"]
+
+    response = client.patch(f"/api/v1/customers/{customer_id}", headers=headers, json={field: None})
+
+    assert response.status_code == 422
+
+
+# --- import ---
+
+
+def import_rows(client: TestClient, headers: dict[str, str], rows: list[dict]):
+    return client.post("/api/v1/customers/import", headers=headers, json={"customers": rows})
+
+
+def test_import_adds_valid_rows_and_says_why_others_are_skipped(client: TestClient) -> None:
+    headers = auth_header(client)
+    create(client, headers)  # 노바테크 김민준 already exists
+
+    response = import_rows(
+        client,
+        headers,
+        [
+            {"company_name": "에버라인", "name": "정지훈", "stage": "proposal", "extra": {"지역": "서울"}},
+            {"company_name": "노바테크", "name": "김민준"},
+            {"company_name": "한빛물산", "name": ""},
+            {"company_name": "모노스튜디오", "name": "한소희", "email": "잘못된 메일"},
+            {"company_name": "에버라인", "name": "정지훈"},
+            {"company_name": " 루미나헬스 ", "name": "오세린", "phone": "010-7777-8888"},
+        ],
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert [c["company_name"] for c in data["created"]] == ["에버라인", "루미나헬스"]
+    assert data["created"][0]["extra"] == {"지역": "서울"}
+    assert data["skipped"] == [
+        {"index": 1, "reason": "이미 등록된 고객이에요"},
+        {"index": 2, "reason": "담당자가 비어 있어요"},
+        {"index": 3, "reason": "이메일 값이 올바르지 않아요"},
+        {"index": 4, "reason": "파일 안에서 중복된 고객이에요"},
+    ]
+    names = [c["company_name"] for c in client.get("/api/v1/customers", headers=headers).json()["data"]["customers"]]
+    assert sorted(names) == ["노바테크", "루미나헬스", "에버라인"]
+
+
+def test_import_tells_same_name_people_apart_by_email(client: TestClient) -> None:
+    headers = auth_header(client)
+    create(client, headers, email="a@nova.kr")
+
+    data = import_rows(
+        client,
+        headers,
+        [
+            {"company_name": "노바테크", "name": "김민준", "email": "b@nova.kr"},
+            {"company_name": "노바테크", "name": "김민준", "email": "A@NOVA.KR"},
+        ],
+    ).json()["data"]
+
+    assert len(data["created"]) == 1
+    assert data["skipped"] == [{"index": 1, "reason": "이미 등록된 고객이에요"}]
+
+
+def test_import_stores_deals_with_the_customer(client: TestClient) -> None:
+    headers = auth_header(client)
+
+    data = import_rows(
+        client,
+        headers,
+        [
+            {"company_name": "에버라인", "name": "정지훈", "deal": {"outcome": "won", "amount": 18000000, "reason": "ERP 연동"}},
+            {"company_name": "모노스튜디오", "name": "한소희", "deal": {"outcome": "maybe"}},
+        ],
+    ).json()["data"]
+
+    assert data["skipped"] == [{"index": 1, "reason": "거래 이력 값이 올바르지 않아요"}]
+    customer_id = data["created"][0]["customer_id"]
+    deals = client.get(f"/api/v1/customers/{customer_id}/deals", headers=headers).json()["data"]["deals"]
+    assert [(d["outcome"], d["amount"], d["reason"]) for d in deals] == [("won", 18000000, "ERP 연동")]
+
+
+def test_import_only_sees_the_users_own_customers(client: TestClient) -> None:
+    create(client, auth_header(client, "other@example.com"))
+
+    data = import_rows(client, auth_header(client), [{"company_name": "노바테크", "name": "김민준"}]).json()["data"]
+
+    assert len(data["created"]) == 1 and data["skipped"] == []
+
+
+@pytest.mark.parametrize("rows", [[], [{"company_name": "회사", "name": "이름"}] * 1001])
+def test_import_needs_1_to_1000_rows(client: TestClient, rows: list[dict]) -> None:
+    assert import_rows(client, auth_header(client), rows).status_code == 422
+
+
+# --- delete ---
+
+
+def test_delete_removes_the_customer_and_its_deals(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+) -> None:
+    headers = auth_header(client)
+    customer_id = create(client, headers).json()["data"]["customer_id"]
+    client.post(f"/api/v1/customers/{customer_id}/deals", headers=headers, json={"outcome": "lost"})
+
+    response = client.delete(f"/api/v1/customers/{customer_id}", headers=headers)
+
+    assert response.status_code == 200
+    assert client.get(f"/api/v1/customers/{customer_id}", headers=headers).status_code == 404
+    assert stored_customers(sessionmaker) == []
+
+    async def deal_count() -> int:
+        from app.models.customer import CustomerDeal
+
+        async with sessionmaker() as session:
+            return len(list((await session.execute(select(CustomerDeal))).scalars()))
+
+    assert asyncio.run(deal_count()) == 0
+
+
+def test_cannot_delete_or_read_deals_of_someone_elses_customer(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+) -> None:
+    customer_id = create(client, auth_header(client)).json()["data"]["customer_id"]
+    other = auth_header(client, "other@example.com")
+
+    for response in [
+        client.delete(f"/api/v1/customers/{customer_id}", headers=other),
+        client.get(f"/api/v1/customers/{customer_id}/deals", headers=other),
+        client.post(f"/api/v1/customers/{customer_id}/deals", headers=other, json={"outcome": "won"}),
+    ]:
+        assert response.status_code == 404
+        assert response.json()["code"] == "CUSTOMER_NOT_FOUND"
+    assert len(stored_customers(sessionmaker)) == 1
+
+
+# --- deals ---
+
+
+def test_deals_are_added_and_listed_newest_first(client: TestClient) -> None:
+    headers = auth_header(client)
+    customer_id = create(client, headers).json()["data"]["customer_id"]
+    url = f"/api/v1/customers/{customer_id}/deals"
+
+    first = client.post(url, headers=headers, json={"outcome": "lost", "amount": 9000000, "reason": " 예산 축소 "})
+    client.post(url, headers=headers, json={"outcome": "won", "closed_on": "2026-11-30"})
+
+    assert first.status_code == 201
+    assert first.json()["data"]["reason"] == "예산 축소"
+    deals = client.get(url, headers=headers).json()["data"]["deals"]
+    assert [d["outcome"] for d in deals] == ["won", "lost"]
+    assert deals[0]["closed_on"] == "2026-11-30"
+
+
+@pytest.mark.parametrize(
+    "deal",
+    [{}, {"outcome": "수주"}, {"outcome": "won", "amount": -1}, {"outcome": "won", "reason": "가" * 501}],
+)
+def test_deal_rejects_bad_values(client: TestClient, deal: dict) -> None:
+    headers = auth_header(client)
+    customer_id = create(client, headers).json()["data"]["customer_id"]
+
+    response = client.post(f"/api/v1/customers/{customer_id}/deals", headers=headers, json=deal)
+
+    assert response.status_code == 422
+
+
+def test_new_endpoints_require_login(client: TestClient) -> None:
+    for method, url in [
+        ("post", "/api/v1/customers/import"),
+        ("delete", "/api/v1/customers/1"),
+        ("get", "/api/v1/customers/1/deals"),
+        ("post", "/api/v1/customers/1/deals"),
+    ]:
+        assert getattr(client, method)(url).status_code == 401
