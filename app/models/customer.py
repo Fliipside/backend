@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, String, Uuid, func, text
+from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -13,6 +13,7 @@ class Customer(Base):
     """One contact person at a company the user meets."""
 
     __tablename__ = "customers"
+    __table_args__ = (UniqueConstraint("id", "owner_user_id", name="uq_customers_id_owner"),)
 
     # Unlike users, customers use an integer id.
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
