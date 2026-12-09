@@ -42,6 +42,8 @@ class User(Base):
         nullable=False,
     )
 
+    team_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), index=True)
+
     # 이 항목이 생기기 전에 가입한 사용자는 빈 문자열로 남는다.
     company: Mapped[str] = mapped_column(
         String(100),

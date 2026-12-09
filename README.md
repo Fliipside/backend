@@ -191,6 +191,55 @@ python -m app.workers.voice_analysis
 - **거래 이력** (`customer_deals`): `outcome`은 `won`(수주) 또는 `lost`(실패), `amount`는 **원 단위** 정수(화면은 만 원으로 표시), `reason`(500자), `closed_on`(날짜). 최근 등록 순으로 돌려줍니다.
 
 
+## 팀원 보기
+
+운영자가 소속을 확인한 계정에 같은 UUID를 `users.team_id`로 지정하면 한 팀이 됩니다. 가입 시 입력하는 `users.company`는 표시용입니다. 마이그레이션은 기존 계정의 팀을 자동으로 지정하지 않습니다. 운영 DB에 적용할 때에는 회사명 검색 결과 전체를 변경하는 대신, 확인한 계정의 UUID를 지정합니다.
+
+```sql
+UPDATE users
+SET team_id = '<팀 UUID>'
+WHERE is_active AND id IN ('<관리자 계정 UUID>', '<관리자1 계정 UUID>');
+```
+
+대화 기록 화면의 공유 버튼을 누르면 그 시점의 제목, 날짜, 종류, 분석 요약, 전사 내용이 팀에 공개됩니다. 공유를 해제하면 이후 팀 조회에서 빠집니다. 원래 고객 목록과 거래 이력은 각 계정에서 관리합니다.
+
+| 메서드 | 경로 | 동작 |
+| --- | --- | --- |
+| GET | `/api/v1/team/records` | 내 팀의 공유 기록 요약을 페이지 단위로 조회. 미등록 계정은 `team_member: false`와 빈 목록 반환 |
+| GET | `/api/v1/team/records/{owner_id}/{record_id}` | 전사를 포함한 공유 기록 상세 조회 |
+| PUT | `/api/v1/team/records/{record_id}` | 본인 고객에 연결된 기록을 팀에 등록하거나 같은 기록 ID의 공유 내용을 갱신 |
+| DELETE | `/api/v1/team/records/{record_id}` | 내 기록의 공유 해제. 같은 요청을 다시 보내도 성공 |
+
+모든 요청에 `Authorization: Bearer <token>` 헤더가 필요합니다. `record_id`는 영문자, 숫자, 하이픈, 밑줄로 만든 1~100자 문자열입니다.
+
+**PUT 요청 예시**
+
+```json
+{
+  "customer_id": 123,
+  "title": "도입 검토 미팅",
+  "date": "2026-12-09",
+  "kind": "미팅",
+  "fields": {
+    "need": "일정 확인",
+    "price": "",
+    "promise": "자료 전달",
+    "timing": "",
+    "signal": "",
+    "decision": ""
+  },
+  "lines": [{"time": "00:05", "speaker": "담당자", "text": "자료를 보내주세요."}]
+}
+```
+
+`kind`는 `미팅` 또는 `통화`이고 `lines`는 생략할 수 있습니다. PUT과 DELETE는 성공하면 `{"success":true,"code":"SUCCESS","message":"요청이 성공적으로 처리되었습니다.","data":null}`을 반환합니다. 인증 실패는 401, 비활성 계정은 403입니다. PUT은 팀 미등록이면 `403 TEAM_MEMBERSHIP_REQUIRED`, 본인 소유 고객을 찾을 수 없으면 `404 CUSTOMER_NOT_FOUND`를 반환합니다. 요청 검증 실패는 `422 INVALID_REQUEST`입니다.
+
+**목록 조회**. `GET /api/v1/team/records?limit=20`의 `limit`은 1~50이고 기본값은 20입니다. 대화 날짜 내림차순이며, 같은 날짜에서는 `owner_id`, `record_id` 오름차순입니다. 다음 페이지는 응답의 `data.next_cursor`를 그대로 `cursor` 쿼리 값으로 전달합니다. 다음 페이지가 없으면 `next_cursor`는 `null`입니다. 각 기록에는 PUT 본문 중 `lines`를 제외한 필드와 `record_id`, `owner_id`, `owner_nickname`, `owned_by_me`, `customer_company`, `customer_name`이 들어갑니다.
+
+**상세 조회**. 목록에서 받은 `owner_id`와 `record_id`를 상세 경로에 사용합니다. 응답의 `data`는 목록의 기록 필드에 `lines`를 추가한 형태입니다. 다른 팀의 기록, 공유 해제된 기록, 존재하지 않는 기록은 모두 `404 TEAM_RECORD_NOT_FOUND`를 반환합니다.
+
+**배포**. 마이그레이션 `e24c4bf5632a`는 기존 전사를 별도 컬럼으로 옮깁니다. 구버전 공유 API의 쓰기를 중지한 상태에서 마이그레이션과 새 백엔드 배포를 진행합니다.
+
 ## 실시간 통화 (LiveKit)
 
 사용자 간 음성·영상 통화는 자체 호스팅 [LiveKit](https://docs.livekit.io/home/self-hosting/deployment/) 서버를 거칩니다. backend는 미디어를 다루지 않고, 방 입장용 토큰만 발급합니다. 화상미팅은 로그인한 사용자가 만들고, 회원가입하지 않은 사람도 초대코드로 참여할 수 있습니다.

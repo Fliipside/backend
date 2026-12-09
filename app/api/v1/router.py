@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1 import auth, customer, emotion, image, livekit, relationship, voice
+from app.api.v1 import auth, customer, emotion, image, livekit, relationship, team_record, voice
 
 router = APIRouter()
 router.include_router(auth.router, prefix="/auth", tags=["auth"])
@@ -10,3 +10,4 @@ router.include_router(customer.router, prefix="/customers", tags=["customers"])
 router.include_router(livekit.router, prefix="/livekit", tags=["livekit"])
 router.include_router(emotion.router, prefix="/emotion", tags=["emotion"])
 router.include_router(relationship.router, prefix="/relationship", tags=["relationship"])
+router.include_router(team_record.router, prefix="/team/records", tags=["team-records"])
