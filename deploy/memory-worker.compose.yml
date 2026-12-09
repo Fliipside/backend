@@ -1,0 +1,11 @@
+# Merge with the server's base Compose file; inherits image, env and networks.
+services:
+  memory-worker:
+    extends:
+      file: ${BACKEND_COMPOSE_FILE:?Set the absolute base Compose path}
+      service: backend-worker
+    container_name: flipside-memory-worker
+    command: ["python", "-m", "app.workers.memory_ingest"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true

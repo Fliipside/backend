@@ -38,18 +38,14 @@ def test_health_response(client: TestClient) -> None:
 
 
 def test_feature_not_ready_response(client: TestClient) -> None:
-    response = client.post(
-        "/api/v1/relationship/infer",
-        json={"messages": [{"speaker": "A", "text": "hello"}]},
-    )
-
-    assert response.status_code == 501
-    assert response.json() == {
-        "success": False,
-        "code": "FEATURE_NOT_READY",
-        "message": "relationship API workflow is not implemented yet",
-        "data": None,
-    }
+    from app.core.errors import FeatureNotReadyError
+    @client.app.get("/test-feature-not-ready")
+    async def unavailable():
+        raise FeatureNotReadyError("test")
+    response=client.get("/test-feature-not-ready")
+    assert response.status_code==501
+    assert response.json()["code"]=="FEATURE_NOT_READY"
+    assert response.json()["data"] is None
 
 
 def test_ai_service_not_configured_response(client: TestClient) -> None:
@@ -68,6 +64,11 @@ def test_ai_service_not_configured_response(client: TestClient) -> None:
 
 
 def test_validation_error_response(client: TestClient) -> None:
+    from app.api.deps import get_current_user, get_ai_client
+    from app.db.session import get_db_session
+    client.app.dependency_overrides[get_current_user]=lambda: None
+    client.app.dependency_overrides[get_db_session]=lambda: None
+    client.app.dependency_overrides[get_ai_client]=lambda: None
     response = client.post(
         "/api/v1/relationship/infer",
         json={},

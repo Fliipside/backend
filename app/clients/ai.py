@@ -17,6 +17,17 @@ class AIServiceClient:
     def __init__(self, http_client: httpx.AsyncClient) -> None:
         self._http_client = http_client
 
+    async def check_memory_contract(self) -> None:
+        """Refuse to consume paid jobs against an older AI deployment."""
+        url = self._http_client.base_url.copy_with(path="/openapi.json", query=None, fragment=None)
+        schema = await self._request("GET", str(url))
+        models = schema.get("components", {}).get("schemas", {})
+        required = (("Speaker", "voiceprint"), ("Conversation", "voices"), ("Person", "voiceprint"))
+        if any(field not in models.get(model, {}).get("properties", {}) for model, field in required):
+            raise AIServiceBadResponseError
+        if "/api/v1/memory/extract" not in schema.get("paths", {}):
+            raise AIServiceBadResponseError
+
     async def post_json(
             self,
             path: str,

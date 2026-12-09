@@ -21,6 +21,7 @@ class VoiceSpeaker(BaseModel):
     speaker: str
     role: str
     speech_seconds: float
+    voiceprint: AIVoiceprint | None = None
 
 
 class VoiceUtterance(BaseModel):

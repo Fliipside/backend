@@ -94,7 +94,7 @@ def test_settings_ai_memory_timeout_defaults(monkeypatch: MonkeyPatch) -> None:
 
     settings = Settings()
 
-    assert settings.ai_extract_timeout_seconds == 540.0
+    assert settings.ai_extract_timeout_seconds == 750.0
     assert settings.ai_ask_timeout_seconds == 300.0
 
 

@@ -1,10 +1,7 @@
+from datetime import date
 from pydantic import BaseModel, Field
 
 
-class Message(BaseModel):
-    speaker: str = Field(min_length=1)
-    text: str = Field(min_length=1)
-
-
 class RelationshipRequest(BaseModel):
-    messages: list[Message] = Field(min_length=1)
+    customer_id: int = Field(ge=1, le=2**31 - 1)
+    as_of: date | None = None

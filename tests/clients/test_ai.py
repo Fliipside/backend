@@ -353,3 +353,20 @@ def test_upstream_error_keeps_ai_error_code_and_retry_after() -> None:
         assert exc_info.value.retry_after_seconds == 42.0
 
     asyncio.run(run_test())
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_memory_contract_preflight_rejects_old_ai(current):
+    def handler(request):
+        assert request.url.path == "/openapi.json"
+        models = {name:{"properties":{field:{}}} for name,field in
+                  [("Speaker","voiceprint"),("Conversation","voices"),("Person","voiceprint")]}
+        return httpx.Response(200,json={"paths":{"/api/v1/memory/extract":{}},
+            "components":{"schemas":models if current else {}}})
+    async def run():
+        async with httpx.AsyncClient(base_url="http://ai.test/api/v1/",transport=httpx.MockTransport(handler)) as http:
+            client=AIServiceClient(http)
+            if current:await client.check_memory_contract()
+            else:
+                with pytest.raises(AIServiceBadResponseError):await client.check_memory_contract()
+    asyncio.run(run())

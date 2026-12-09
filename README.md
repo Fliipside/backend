@@ -70,13 +70,14 @@ python -m app.workers.voice_analysis
 
 ## 대화 기억 처리 큐 (memory ingest)
 
-분석이 끝난 대화는 대화 기억 처리(정보 추출, 검색용 벡터 저장)로 넘어갑니다. 이 저장소에는 **큐에 넣는 쪽만** 있습니다. 큐에서 꺼내 처리하는 워커는 아직 없고, 아래 내용을 보고 만듭니다.
+분석이 끝난 대화는 `python -m app.workers.memory_ingest` 워커가 정보 추출한 뒤 고객별 누적 기억에 반영합니다. 목소리 지문은 `voice_analysis_jobs.result.speakers[].voiceprint`에서 보존하여 AI에 전달합니다. 검색용 임베딩 인덱스와 `/ask`는 이 작업에 포함하지 않습니다.
 
 ```text
 음성 워커 → 분석 성공: voice_analysis_jobs를 succeeded로 바꾸는 같은 트랜잭션에서
               memory_ingest_jobs 행(queued) 생성 → 커밋 → Redis 큐에 memory_ingest_jobs.id 등록
 꺼내는 워커 → 큐에서 id를 꺼냄 → memory_ingest_jobs 행에서 voice_job_id, interaction_id를 읽음
-              → voice_analysis_jobs.result(대화록)를 읽어 처리 → 결과를 interaction_id 아래에 저장
+              → 대화록·화자 목소리와 고객의 이전 기억을 AI memory/extract에 전달
+              → 변경된 사람·정보를 id로 병합 → customer_memories.state 저장, revision 증가
 ```
 
 - **큐 이름**: `flipside:memory-ingest` (코드: `app/models/memory.py`의 `MEMORY_INGEST_QUEUE`). `app/clients/job_queue.py`의 `RedisJobQueue`를 그대로 씁니다. Redis 키는 `flipside:memory-ingest:pending`(대기 목록), `:processing`(처리 중), `:delayed`(재시도 대기, sorted set)이고 만료(TTL)는 없습니다.
@@ -122,16 +123,62 @@ python -m app.workers.voice_analysis
 
 ## 대화 기억 연동 설정
 
-대화 기억 기능을 붙이기 전에 필요한 설정만 먼저 들어 있습니다. ai를 실제로 호출하는 코드는 아직 없으므로 아래 두 환경 변수는 지금은 어디에서도 읽지 않습니다.
+`AI_SERVICE_URL`은 `/api/v1/`로 끝나야 합니다. 워커는 시작 시 AI의 OpenAPI에 화자별 `voiceprint`, 대화의 `voices`, 사람의 `voiceprint`가 있는지 확인합니다. 이전 AI 버전이면 큐를 소비하지 않고 종료합니다. 최신 AI를 먼저 준비해야 합니다.
 
-| 환경 변수 | 기본값 | 쓰일 곳 |
+| 환경 변수 | 기본값 | 용도 |
 | --- | --- | --- |
-| `AI_EXTRACT_TIMEOUT_SECONDS` | 540 | ai `POST /memory/extract` 호출 |
-| `AI_ASK_TIMEOUT_SECONDS` | 300 | ai `/ask` 호출 ("누적된 대화에 물어보세요" 입력창의 질문 API. ai에는 아직 없음) |
+| `AI_EXTRACT_TIMEOUT_SECONDS` | 750 | 기억 추출. 이전 환경 값이 작아도 실제 워커는 최소 750초 대기 |
+| `MEMORY_INGEST_LEASE_SECONDS` | 900 | 고객별 처리 잠금. 실제 값은 추출 제한 + 60초 이상 |
+| `AI_ASK_TIMEOUT_SECONDS` | 300 | 향후 질문 API용 예약 설정 |
 
-- **540초인 이유**: ai는 `/memory/extract`에서 LLM을 최대 2번 부르고, ai 안에서 최대 약 480초로 제한합니다. backend가 그보다 먼저 연결을 끊어도 ai는 계속 실행돼 비용만 나가므로, backend는 ai의 제한보다 길게 기다립니다. 이 값을 480 아래로 낮추지 않습니다.
-- **호출별 timeout**: `AIServiceClient.post_json`과 `post_multipart`는 `timeout` 인자를 받습니다. 넘기지 않으면 `AI_SERVICE_TIMEOUT_SECONDS`(30)를 씁니다.
-- **프록시**: API 앞단에 프록시(nginx 등)가 있으면 프록시의 응답 대기 시간(`proxy_read_timeout` 등)도 이 값들보다 길어야 합니다. 짧으면 프록시가 먼저 끊습니다.
+현재 AI는 정보 추출 1회와 필요 시 정보 변경·약속 검토를 수행합니다. 목소리 비교는 별도 신원 확인 LLM을 호출하지 않습니다. AI 전체 처리 제한 720초보다 backend 대기 시간을 길게 둡니다. 업로드 API는 즉시 202를 반환하고, 오래 걸리는 AI 요청은 워커와 AI 사이에서만 이루어집니다.
+
+### 고객별 누적 기억과 조회 API
+
+기억은 회사 이름이 아니라 **소유 사용자 + 고객 카드 id**로 구분합니다. 같은 회사여도 고객 카드가 다르면 기억을 공유하지 않습니다. 같은 고객의 회의는 날짜순으로 하나씩 처리하며, 처음에는 익명인 사람도 같은 id로 유지하고 나중에 확인한 이름·직급과 발언을 보완합니다. AI가 반환한 사람·정보를 id로 갱신하고 이전 기록을 유지합니다. 목소리 지문은 내부 저장·AI 전달에 사용하며 관계도 응답에는 넣지 않습니다.
+
+모든 경로에 인증이 필요하고 다른 계정의 고객·작업은 404입니다.
+
+| 경로 | 입력과 결과 |
+| --- | --- |
+| `POST /api/v1/relationship/infer` | JSON `{"customer_id": 1, "as_of": "2026-12-09"}`. 저장된 기억의 관계도. `as_of`는 선택 |
+| `GET /api/v1/relationship/customers/{customer_id}/graph` | 관계도. 선택 query `as_of` |
+| `GET /api/v1/relationship/customers/{customer_id}/timeline` | 누적 이력과 남은 약속. 선택 query `as_of` |
+| `GET /api/v1/relationship/customers/{customer_id}/status` | 최신 기억 버전과 대기·실패 작업 수 |
+| `GET /api/v1/relationship/jobs/{job_id}` | 기억 처리 상태와 오류, 재시도 가능 시각 |
+| `POST /api/v1/relationship/jobs/{job_id}/retry` | 실패 작업을 명시적으로 재등록, 202. 종료 대기 중이거나 이미 등록된 작업은 409 |
+
+관계도·타임라인·상태에는 `memory_revision`, `memory_rebuilding`, `memory_status`(`empty`, `processing`, `ready`, `partial`), `pending_jobs`, `pending_voice_jobs`, `failed_jobs`를 함께 반환합니다. 음성 분석 중인 녹음도 대기 수에 포함합니다. `/infer`의 이전 `messages` 임시 입력은 지원하지 않습니다.
+
+실패·재시작 처리:
+
+- 중복 큐 전달은 이미 처리된 작업을 건너뜁니다. 고객별 DB 잠금과 버전 확인으로 동시 갱신을 막습니다.
+- 유료 AI 응답을 DB에 먼저 저장합니다. 기억 반영 직전 중단돼도 저장된 응답으로 복구하며 AI를 다시 호출하지 않습니다. 반영 후 임시 응답은 지웁니다.
+- AI 시간 초과나 응답을 저장하기 전 워커가 중단되면 자동 유료 재호출을 하지 않습니다. 종료 대기 시간 이후 재시도 API로 재등록합니다. Redis에 빠진 대기 작업은 워커가 30초마다 복구합니다.
+- 과거 녹음을 나중에 올리거나 실패한 이전 회의를 재시도하면, 저장된 대화록으로 해당 고객의 기억을 날짜순으로 다시 만듭니다. 기존 사람 id와 목소리 기준을 유지하며 정보 변경·약속 완료 관계도 다시 계산합니다. 음성 인식은 반복하지 않지만 정보 추출 LLM 비용은 추가됩니다.
+- 재구성 중(`memory_rebuilding=true`)에는 이전 완성본으로 관계도·타임라인을 조회할 수 있고, 전부 성공하면 새 완성본으로 한 번에 교체합니다. 중간에 실패하면 기존 완성본과 진행 위치를 보존합니다. 해당 실패 작업을 재시도하면 실패한 단계부터 이어 가며, 관련 없는 실패 작업을 자동 재호출하지 않습니다. 새 녹음이 도중에 들어오면 진행 중인 재구성을 완료한 뒤 반영합니다.
+- 고객 삭제 시 누적 기억과 대화·작업도 삭제합니다. 과거에 저장된 화자 지문 없는 분석 결과는 호환되지만 새로운 목소리 지문을 소급 생성하지 않습니다.
+
+동시 처리와 과거 회의 재구성 회귀 검사는 CI의 별도 PostgreSQL에서도 실행합니다. 로컬 기본 검사에서는 PostgreSQL 전용 검사 9개를 건너뛰며, CI는 임시 `memory_test` DB에 마이그레이션을 적용한 뒤 이 검사들을 추가 실행합니다.
+
+### 기억 워커 실행
+
+먼저 최신 AI를 준비하고 DB에 `alembic upgrade head`를 적용합니다. API, 음성 워커에 더해 기억 워커 프로세스 하나를 실행합니다.
+
+```bash
+python -m app.workers.memory_ingest
+```
+
+서버의 기존 Compose 파일과 `deploy/memory-worker.compose.yml`을 함께 사용합니다. 이 파일은 기존 `backend-worker`의 이미지·환경·네트워크를 상속하므로 별도 비밀값이 필요하지 않습니다. 예를 들어 서버의 기본 파일 이름이 `compose.yml`인 경우:
+
+```bash
+export BACKEND_COMPOSE_FILE="$PWD/compose.yml"
+docker compose -f compose.yml -f deploy/memory-worker.compose.yml run --rm memory-worker python -c 'import asyncio,httpx; from app.core.config import get_settings; from app.clients.ai import AIServiceClient; asyncio.run(AIServiceClient(httpx.AsyncClient(base_url=get_settings().ai_service_url)).check_memory_contract())'
+docker compose -f compose.yml -f deploy/memory-worker.compose.yml run --rm backend alembic upgrade head
+docker compose -f compose.yml -f deploy/memory-worker.compose.yml up -d backend backend-worker memory-worker
+```
+
+기본 파일 이름은 실제 서버에 맞춥니다. CI는 이 추가 파일을 서버에 복사하고 기억 워커를 함께 기동합니다. 최신 AI 계약 확인에 실패하면 DB 마이그레이션과 컨테이너 교체 전에 배포를 중단합니다. 아직 커밋하거나 운영 배포하지 않았습니다.
 
 ### pgvector 확장과 배포
 
@@ -359,7 +406,7 @@ uvicorn app.main:app --reload
 | `POST /api/v1/customers/import`   | 고객 여러 명 가져오기 (최대 1,000명, 건너뛴 줄과 이유 응답) |
 | `GET /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 목록 (본인 것만) |
 | `POST /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 추가, 201 (본인 것만) |
-| `POST /api/v1/relationship/infer` | 미구현 (501)                          |
+| `POST /api/v1/relationship/infer` | 고객별 저장 기억으로 관계도 조회 (`customer_id`, 인증 필요) |
 
 인증이 필요한 API는 `app/api/deps.py`의 `get_current_user` 의존성을 사용합니다.
 

@@ -19,6 +19,18 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17-bookworm
+        env:
+          POSTGRES_DB: memory_test
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: isolated-ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d memory_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
 
     steps:
       - name: Check out repository
@@ -35,6 +47,18 @@ jobs:
 
       - name: Run tests
         run: python -m pytest -q tests
+
+      - name: Check memory concurrency and history recovery on PostgreSQL
+        env:
+          MEMORY_TEST_POSTGRES: "1"
+          POSTGRES_HOST: "127.0.0.1"
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: memory_test
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: isolated-ci-only
+        run: |
+          python -m alembic upgrade head
+          python -m pytest -q tests/workers/test_memory_ingest_postgres.py
 
   publish:
     needs: test
@@ -81,6 +105,18 @@ jobs:
       cancel-in-progress: false
 
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Copy memory worker definition
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: deploy/memory-worker.compose.yml
+          target: ~/flipside
+
       - name: Deploy to server
         uses: appleboy/ssh-action@v1
         with:
@@ -90,13 +126,23 @@ jobs:
           script: |
             set -e
             cd ~/flipside
-            docker compose pull backend backend-worker
+            base=""
+            for file in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+              if [ -f "$file" ]; then base="$file"; break; fi
+            done
+            test -n "$base"
+            export BACKEND_COMPOSE_FILE="$PWD/$base"
+            compose() { docker compose -f "$base" -f deploy/memory-worker.compose.yml "$@"; }
+            compose pull backend backend-worker memory-worker
+            # Older AI must not consume the new memory jobs or strip their voiceprints.
+            compose run --rm --no-deps memory-worker python -c 'import asyncio,httpx; from app.core.config import get_settings; from app.clients.ai import AIServiceClient; asyncio.run(AIServiceClient(httpx.AsyncClient(base_url=get_settings().ai_service_url)).check_memory_contract())'
             # 새 이미지로 DB 마이그레이션을 먼저 적용한다. 실패하면 컨테이너를 교체하지 않는다.
-            docker compose run --rm backend alembic upgrade head
-            docker compose up -d backend backend-worker
+            compose run --rm backend alembic upgrade head
+            compose up -d backend backend-worker memory-worker
             docker image prune -f
             for i in $(seq 1 10); do
               if curl -fsS http://127.0.0.1:8000/health; then
+                test "$(docker inspect -f '{{.State.Running}}' flipside-memory-worker)" = true
                 exit 0
               fi
               sleep 3

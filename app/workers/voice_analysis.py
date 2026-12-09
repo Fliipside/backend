@@ -282,7 +282,7 @@ class VoiceAnalysisWorker:
             if job is None:
                 return JobOutcome()
             job.status = VoiceAnalysisStatus.SUCCEEDED
-            job.result = result.model_dump(mode="json")
+            job.result = result.model_dump(mode="json", exclude_none=True)
             job.error_code = None
             job.error_message = None
             job.finished_at = _now()
