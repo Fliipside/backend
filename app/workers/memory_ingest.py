@@ -40,6 +40,8 @@ from app.services.memory_state import (
     rebuild_seed,
     canonicalize_people,
     finish_rebuild,
+    extraction_cache,
+    published_extraction,
 )
 
 logger = logging.getLogger(__name__)
@@ -312,6 +314,8 @@ class MemoryIngestWorker:
                 "memory": state,
                 "conversation": conversation,
             }
+            if job.stored_extraction is not None:
+                payload["extraction"] = copy.deepcopy(job.stored_extraction)
             job.status = MemoryIngestStatus.PROCESSING
             job.lease_token = token
             job.base_revision = memory.revision
@@ -370,9 +374,13 @@ class MemoryIngestWorker:
         memory.rebuild_state = rebuild_seed(memory.state)
         memory.rebuild_remaining = [str(j.id) for j, _, _ in rows]
         memory.lease_token = memory.lease_job_id = memory.lease_expires_at = None
-        # Old successes are intentionally re-extracted against the repaired earlier memory.
-        # No automatic retry of unrelated failed/uncertain paid calls is performed.
-        for j, _, _ in rows:
+        # Old successes reuse durable data. Never pay to extract them again.
+        # The reconciliation endpoint only checks version/completion relationships.
+        for j, interaction, _ in rows:
+            if j.status == "succeeded" and j.stored_extraction is None:
+                j.stored_extraction = published_extraction(
+                    memory.state, str(interaction.id)
+                )
             j.status = "queued"
             j.extraction_result = None
             j.lease_token = None
@@ -391,7 +399,13 @@ class MemoryIngestWorker:
             try:
                 envelope = await asyncio.wait_for(
                     self.ai.post_json(
-                        "memory/extract", claim.payload, timeout=self.timeout
+                        (
+                            "memory/reconcile"
+                            if "extraction" in claim.payload
+                            else "memory/extract"
+                        ),
+                        claim.payload,
+                        timeout=self.timeout,
                     ),
                     timeout=self.timeout,
                 )
@@ -475,6 +489,7 @@ class MemoryIngestWorker:
                     for n, u in enumerate(analysis.utterances, 1)
                 ],
             }
+            original_delta = delta
             try:
                 working = (
                     memory.rebuild_state
@@ -540,7 +555,12 @@ class MemoryIngestWorker:
             job.finished_at = now()
             job.error_code = job.error_message = None
             job.retry_after_at = None
-            # The committed snapshot is sufficient; do not retain a second biometric copy.
+            # Preserve the first successful extraction for future replays. Review-only
+            # responses must not replace that original content or cause extraction again.
+            if job.stored_extraction is None:
+                job.stored_extraction = extraction_cache(
+                    original_delta, str(interaction.id)
+                )
             job.extraction_result = None
             await session.commit()
 

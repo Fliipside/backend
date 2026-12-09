@@ -70,6 +70,10 @@ class MemoryIngestJob(Base):
     extraction_result: Mapped[dict | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql")
     )
+    # Durable extracted content for reuse; distinct from a pending paid response.
+    stored_extraction: Mapped[dict | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql")
+    )
     base_revision: Mapped[int | None] = mapped_column(Integer)
     lease_token: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     retry_after_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

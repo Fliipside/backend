@@ -361,7 +361,7 @@ def test_memory_contract_preflight_rejects_old_ai(current):
         assert request.url.path == "/openapi.json"
         models = {name:{"properties":{field:{}}} for name,field in
                   [("Speaker","voiceprint"),("Conversation","voices"),("Person","voiceprint")]}
-        return httpx.Response(200,json={"paths":{"/api/v1/memory/extract":{}},
+        return httpx.Response(200,json={"paths":{"/api/v1/memory/extract":{},"/api/v1/memory/reconcile":{}},
             "components":{"schemas":models if current else {}}})
     async def run():
         async with httpx.AsyncClient(base_url="http://ai.test/api/v1/",transport=httpx.MockTransport(handler)) as http:

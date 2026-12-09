@@ -147,6 +147,9 @@ def test_parallel_deliveries_claim_one_paid_call(db):
         "test_rebuild_reuses_paid_response_after_crash_before_apply",
         "test_rebuild_restores_change_links_and_completed_promises",
         "test_rebuild_does_not_repeat_unrelated_failed_paid_jobs",
+        "test_history_repair_reuses_stored_content_without_extraction_call",
+        "test_legacy_success_without_cache_uses_published_facts_instead_of_extracting",
+        "test_failed_link_review_retries_only_review_not_saved_extraction",
     ],
 )
 def test_history_recovery_on_postgres(db, scenario):

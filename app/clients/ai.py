@@ -25,7 +25,8 @@ class AIServiceClient:
         required = (("Speaker", "voiceprint"), ("Conversation", "voices"), ("Person", "voiceprint"))
         if any(field not in models.get(model, {}).get("properties", {}) for model, field in required):
             raise AIServiceBadResponseError
-        if "/api/v1/memory/extract" not in schema.get("paths", {}):
+        if any(path not in schema.get("paths", {}) for path in
+               ("/api/v1/memory/extract", "/api/v1/memory/reconcile")):
             raise AIServiceBadResponseError
 
     async def post_json(

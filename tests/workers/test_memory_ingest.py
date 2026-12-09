@@ -107,9 +107,16 @@ async def seed(db, customer_id=None, day=1, label="A", voice_status="succeeded")
 class AI:
     def __init__(self):
         self.calls = []
+        self.paths = []
 
     async def post_json(self, path, payload, timeout=None):
         self.calls.append(payload)
+        self.paths.append(path)
+        if path == "memory/reconcile":
+            return {
+                "success": True,
+                "data": __import__("copy").deepcopy(payload["extraction"]),
+            }
         conv = payload["conversation"]
         cid = conv["id"]
         label = conv["utterances"][0]["speaker"]
@@ -684,3 +691,83 @@ def test_replay_reconciles_a_new_earlier_voice_to_original_voiceless_id():
     assert final["people"][0]["appearances"] == [["first", "A"], ["second", "B"]]
     assert all(f["said_by"] == "published-person" for f in final["facts"])
     assert working is not final
+
+
+def test_history_repair_reuses_stored_content_without_extraction_call(db):
+    async def run():
+        late, cid, _, _ = await seed(db, day=2)
+        ai = AI()
+        w = worker(db, ai)
+        await w.process(late)
+        async with db() as s:
+            j = await s.get(MemoryIngestJob, late)
+            assert (
+                j.stored_extraction
+                and j.stored_extraction["people"][0]["voiceprint"] is None
+            )
+            cached = __import__("copy").deepcopy(j.stored_extraction)
+            cached["facts"][0]["content"] = "DB에 보존한 원래 추출 내용"
+            j.stored_extraction = cached
+            await s.commit()
+        old, _, _, _ = await seed(db, cid, day=1)
+        await w.process(old)
+        await w.process(old)
+        await w.process(late)
+        assert ai.paths == ["memory/extract", "memory/extract", "memory/reconcile"]
+        assert any(
+            f["content"] == "DB에 보존한 원래 추출 내용"
+            for f in (await state(db, cid)).state["facts"]
+        )
+        assert (
+            ai.calls[-1]["extraction"]["facts"][0]["content"]
+            == "DB에 보존한 원래 추출 내용"
+        )
+
+    asyncio.run(run())
+
+
+def test_legacy_success_without_cache_uses_published_facts_instead_of_extracting(db):
+    async def run():
+        late, cid, _, _ = await seed(db, day=2)
+        ai = AI()
+        w = worker(db, ai)
+        await w.process(late)
+        async with db() as s:
+            j = await s.get(MemoryIngestJob, late)
+            j.stored_extraction = None
+            await s.commit()
+        old, _, _, _ = await seed(db, cid, day=1)
+        await w.process(old)
+        await w.process(old)
+        await w.process(late)
+        assert ai.paths == ["memory/extract", "memory/extract", "memory/reconcile"]
+        assert (await job(db, late)).stored_extraction["model"] == "stored-memory"
+        assert len((await state(db, cid)).state["facts"]) == 2
+
+    asyncio.run(run())
+
+
+def test_failed_link_review_retries_only_review_not_saved_extraction(db):
+    async def run():
+        late, cid, owner, _ = await seed(db, day=2)
+        w = worker(db, AI())
+        await w.process(late)
+        old, _, _, _ = await seed(db, cid, day=1)
+        await w.process(old)
+        await w.process(old)
+
+        class Fail(AI):
+            async def post_json(self, path, *a, **kw):
+                assert path == "memory/reconcile"
+                raise AIServiceTimeoutError
+
+        await worker(db, Fail()).process(late)
+        assert (await job(db, late)).stored_extraction is not None
+        await expire_failure(db, late, cid)
+        await retry(db, late, owner, w)
+        fresh_ai = AI()
+        await worker(db, fresh_ai).process(late)
+        assert fresh_ai.paths == ["memory/reconcile"]
+        assert (await state(db, cid)).rebuild_state is None
+
+    asyncio.run(run())

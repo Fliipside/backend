@@ -145,3 +145,36 @@ def finish_rebuild(state):
         if p.get("appearances") or p.get("mentioned_in") or p["id"] in used
     ]
     return result
+
+
+def extraction_cache(delta, conversation_id):
+    """Retain extracted data, not repeated biometric vectors or old attendance lists."""
+    result = delta.model_dump(mode="json")
+    for p in result["people"]:
+        p["voiceprint"] = (
+            None  # canonical references live in CustomerMemory / voice results
+        )
+        for field in ("appearances", "identity_sources"):
+            p[field] = [v for v in p.get(field, []) if v[0] == conversation_id]
+        for field in ("mentioned_in", "inferred_in"):
+            p[field] = [v for v in p.get(field, []) if v == conversation_id]
+    return result
+
+
+def published_extraction(published, conversation_id):
+    """Backward compatible fallback for successful jobs saved before caching existed."""
+    from app.schemas.memory import ExtractionDelta
+
+    people = [
+        p
+        for p in published["people"]
+        if any(c == conversation_id for c, _ in p.get("appearances", []))
+        or conversation_id in p.get("mentioned_in", [])
+    ]
+    facts = [f for f in published["facts"] if f["conversation_id"] == conversation_id]
+    return extraction_cache(
+        ExtractionDelta.model_validate(
+            {"model": "stored-memory", "people": people, "facts": facts}
+        ),
+        conversation_id,
+    )
