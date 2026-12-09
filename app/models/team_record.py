@@ -16,7 +16,6 @@ class TeamRecord(Base):
             name="fk_team_records_customer_owner",
             ondelete="CASCADE",
         ),
-        Index("ix_team_records_team_date", "team_id", "record_date"),
     )
 
     owner_user_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
@@ -25,3 +24,10 @@ class TeamRecord(Base):
     customer_id: Mapped[int] = mapped_column(Integer)
     record_date: Mapped[date] = mapped_column(Date)
     content: Mapped[dict] = mapped_column(JSON)
+    transcript: Mapped[list] = mapped_column(JSON)
+
+
+Index(
+    "ix_team_records_team_page", TeamRecord.team_id, TeamRecord.record_date.desc(),
+    TeamRecord.owner_user_id, TeamRecord.record_id,
+)

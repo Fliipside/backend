@@ -1,3 +1,4 @@
+from base64 import b64decode, urlsafe_b64encode
 from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
@@ -25,7 +26,7 @@ class TranscriptLine(BaseModel):
     text: Summary
 
 
-class TeamRecordRequest(BaseModel):
+class TeamRecordContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     customer_id: int = Field(ge=1, le=2**31 - 1)
@@ -33,10 +34,13 @@ class TeamRecordRequest(BaseModel):
     date: date
     kind: Literal["미팅", "통화"]
     fields: RecordFields
+
+
+class TeamRecordRequest(TeamRecordContent):
     lines: list[TranscriptLine] = Field(default_factory=list, max_length=1000)
 
 
-class TeamRecordResponse(TeamRecordRequest):
+class TeamRecordSummary(TeamRecordContent):
     record_id: RecordId
     owner_id: UUID
     owned_by_me: bool
@@ -45,6 +49,25 @@ class TeamRecordResponse(TeamRecordRequest):
     customer_name: str
 
 
+class TeamRecordResponse(TeamRecordSummary):
+    lines: list[TranscriptLine]
+
+
 class TeamRecordListResponse(BaseModel):
     team_member: bool
-    records: list[TeamRecordResponse]
+    records: list[TeamRecordSummary]
+    next_cursor: str | None
+
+
+class TeamRecordCursor(BaseModel):
+    date: date
+    owner_id: UUID
+    record_id: RecordId
+
+    def encode(self) -> str:
+        return urlsafe_b64encode(self.model_dump_json().encode()).decode().rstrip("=")
+
+    @classmethod
+    def decode(cls, value: str) -> "TeamRecordCursor":
+        raw = b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        return cls.model_validate_json(raw)

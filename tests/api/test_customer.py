@@ -675,6 +675,7 @@ def test_team_records_require_approved_membership_and_respect_withdrawal(
     customer = create(client, owner).json()["data"]["customer_id"]
     payload = {
         "customer_id": customer,
+        "lines": [{"time": "00:05", "speaker": "Owner", "text": "Transcript"}],
         "title": "공유할 미팅",
         "date": "2026-12-09",
         "kind": "미팅",
@@ -700,18 +701,79 @@ def test_team_records_require_approved_membership_and_respect_withdrawal(
     response = client.get(path, headers=teammate)
     assert response.headers["cache-control"] == "no-store"
     [record] = response.json()["data"]["records"]
+    assert "lines" not in record
+    detail = f"{path}/{record['owner_id']}/{record['record_id']}"
+    assert client.get(detail).status_code == 401
+    assert client.get(detail, headers=teammate).json()["data"]["lines"] == payload["lines"]
+    assert client.get(detail, headers=same_company).status_code == 404
+    assert client.get(detail, headers=other_team).status_code == 404
     assert record["title"] == "수정된 미팅"
     assert record["customer_name"] == CUSTOMER["name"]
     assert not record["owned_by_me"]
     assert client.get(path, headers=owner).json()["data"]["records"][0]["owned_by_me"]
-    assert client.get(path, headers=same_company).json()["data"] == {"team_member": False, "records": []}
-    assert client.get(path, headers=other_team).json()["data"] == {"team_member": True, "records": []}
+    assert client.get(path, headers=same_company).json()["data"] == {"team_member": False, "records": [], "next_cursor": None}
+    assert client.get(path, headers=other_team).json()["data"] == {"team_member": True, "records": [], "next_cursor": None}
 
     asyncio.run(set_team("owner@example.com", team_id=uuid4()))
     assert client.get(path, headers=teammate).json()["data"]["records"] == []
+    assert client.get(detail, headers=teammate).status_code == 404
     asyncio.run(set_team("owner@example.com", team_id=team_id))
     assert client.delete(f"{path}/meeting-1", headers=teammate).status_code == 200
     assert len(client.get(path, headers=teammate).json()["data"]["records"]) == 1
     assert client.delete(f"{path}/meeting-1", headers=owner).status_code == 200
     assert client.delete(f"{path}/meeting-1", headers=owner).status_code == 200
     assert client.get(path, headers=teammate).json()["data"]["records"] == []
+    assert client.get(detail, headers=teammate).status_code == 404
+
+
+
+def test_team_records_paginate_by_date_owner_and_record_id(
+    client: TestClient, sessionmaker: async_sessionmaker,
+) -> None:
+    path = "/api/v1/team/records"
+    first = auth_header(client, "first@example.com")
+    second = auth_header(client, "second@example.com")
+
+    async def set_team() -> None:
+        async with sessionmaker() as session:
+            await session.execute(update(User).values(team_id=uuid4()))
+            await session.commit()
+
+    asyncio.run(set_team())
+    expected = []
+    for headers in (first, second):
+        customer_id = create(client, headers).json()["data"]["customer_id"]
+        owner_id = client.get("/api/v1/auth/me", headers=headers).json()["data"]["id"]
+        for i in range(11):
+            record_id = ("meeting-" + str(i)).ljust(100, "x")
+            record_date = "2026-12-08" if i == 0 else "2026-12-09"
+            payload = {
+                "customer_id": customer_id,
+                "title": "공유 미팅",
+                "date": record_date,
+                "kind": "미팅",
+                "fields": dict.fromkeys(("need", "price", "promise", "timing", "signal", "decision"), ""),
+            }
+            assert client.put(f"{path}/{record_id}", headers=headers, json=payload).status_code == 200
+            expected.append((record_date, owner_id, record_id))
+
+    default_page = client.get(path, headers=first).json()["data"]
+    assert len(default_page["records"]) == 20
+    assert default_page["next_cursor"]
+    assert client.get(path, headers=first, params={"limit": 51}).status_code == 422
+    assert client.get(path, headers=first, params={"limit": 0}).status_code == 422
+    assert client.get(path, headers=first, params={"cursor": "bad-cursor"}).status_code == 422
+
+    actual = []
+    params = {"limit": 3}
+    for _ in range(8):
+        response = client.get(path, headers=first, params=params)
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data["records"]) <= 3
+        actual.extend((r["date"], r["owner_id"], r["record_id"]) for r in data["records"])
+        if data["next_cursor"] is None:
+            break
+        params["cursor"] = data["next_cursor"]
+    assert data["next_cursor"] is None
+    assert actual == sorted(expected, key=lambda row: (-int(row[0][-2:]), row[1], row[2]))
