@@ -3,10 +3,13 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
+    ForeignKey,
     String,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     true,
 )
@@ -19,6 +22,10 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("email", name="uq_users_email"),
+        CheckConstraint(
+            "NOT is_company_admin OR company_id IS NOT NULL",
+            name="ck_users_company_admin_has_company",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -43,6 +50,12 @@ class User(Base):
     )
 
     team_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), index=True)
+
+    company_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("companies.id", name="fk_users_company"), index=True,
+    )
+    is_company_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     # 이 항목이 생기기 전에 가입한 사용자는 빈 문자열로 남는다.
     company: Mapped[str] = mapped_column(
