@@ -33,6 +33,7 @@ def _visible_records(viewer_id: UUID):
             viewer.is_active.is_(True),
             User.is_active.is_(True),
             User.team_id == TeamRecord.team_id,
+            viewer.company_id.is_not_distinct_from(User.company_id),
         )
     )
 
