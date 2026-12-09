@@ -1,11 +1,12 @@
 import asyncio
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import fakeredis
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -13,6 +14,7 @@ from app.core.config import Settings
 from app.db.base import Base
 from app.main import create_app
 from app.models.customer import Customer
+from app.models.user import User
 from tests.conftest import mark_email_verified
 
 
@@ -660,3 +662,56 @@ def test_extra_names_that_match_after_trimming_are_rejected(client: TestClient) 
 
     assert added.status_code == 422
     assert imported.json()["data"]["skipped"] == [{"index": 0, "reason": "추가 정보 값이 올바르지 않아요"}]
+
+
+def test_team_records_require_approved_membership_and_respect_withdrawal(
+    client: TestClient, sessionmaker: async_sessionmaker,
+) -> None:
+    path = "/api/v1/team/records"
+    owner = auth_header(client, "owner@example.com")
+    teammate = auth_header(client, "teammate@example.com")
+    same_company = auth_header(client, "unapproved@example.com")
+    other_team = auth_header(client, "other-team@example.com")
+    customer = create(client, owner).json()["data"]["customer_id"]
+    payload = {
+        "customer_id": customer,
+        "title": "공유할 미팅",
+        "date": "2026-12-09",
+        "kind": "미팅",
+        "fields": dict.fromkeys(("need", "price", "promise", "timing", "signal", "decision"), ""),
+    }
+
+    async def set_team(*emails: str, team_id: UUID) -> None:
+        async with sessionmaker() as session:
+            await session.execute(update(User).where(User.email.in_(emails)).values(team_id=team_id))
+            await session.commit()
+
+    assert client.get(path).status_code == 401
+    assert client.put(f"{path}/meeting-1", headers=owner, json=payload).status_code == 403
+    team_id = uuid4()
+    asyncio.run(set_team("owner@example.com", "teammate@example.com", team_id=team_id))
+    asyncio.run(set_team("other-team@example.com", team_id=uuid4()))
+
+    assert client.get(path, headers=teammate).json()["data"]["records"] == []
+    assert client.put(f"{path}/meeting-1", headers=teammate, json=payload).status_code == 404
+    assert client.put(f"{path}/meeting-1", headers=owner, json=payload).status_code == 200
+    payload["title"] = "수정된 미팅"
+    assert client.put(f"{path}/meeting-1", headers=owner, json=payload).status_code == 200
+    response = client.get(path, headers=teammate)
+    assert response.headers["cache-control"] == "no-store"
+    [record] = response.json()["data"]["records"]
+    assert record["title"] == "수정된 미팅"
+    assert record["customer_name"] == CUSTOMER["name"]
+    assert not record["owned_by_me"]
+    assert client.get(path, headers=owner).json()["data"]["records"][0]["owned_by_me"]
+    assert client.get(path, headers=same_company).json()["data"] == {"team_member": False, "records": []}
+    assert client.get(path, headers=other_team).json()["data"] == {"team_member": True, "records": []}
+
+    asyncio.run(set_team("owner@example.com", team_id=uuid4()))
+    assert client.get(path, headers=teammate).json()["data"]["records"] == []
+    asyncio.run(set_team("owner@example.com", team_id=team_id))
+    assert client.delete(f"{path}/meeting-1", headers=teammate).status_code == 200
+    assert len(client.get(path, headers=teammate).json()["data"]["records"]) == 1
+    assert client.delete(f"{path}/meeting-1", headers=owner).status_code == 200
+    assert client.delete(f"{path}/meeting-1", headers=owner).status_code == 200
+    assert client.get(path, headers=teammate).json()["data"]["records"] == []
