@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -20,6 +20,7 @@ from app.models.user import User
 from app.schemas.response import ApiResponse
 from app.schemas.voice import (
     VoiceAnalysisCreateResponse,
+    VoiceAnalysisListResponse,
     VoiceAnalysisResponse,
     VoiceEnrollResponse,
 )
@@ -27,6 +28,7 @@ from app.services.voice import (
     create_voice_analysis,
     enroll_voice,
     get_voice_analysis,
+    list_voice_analyses,
 )
 
 router = APIRouter()
@@ -80,6 +82,30 @@ async def create_analysis(
         code="ACCEPTED",
         message="음성 분석 작업이 등록되었습니다.",
     )
+
+
+@router.get(
+    "/analyses",
+    response_model=ApiResponse[VoiceAnalysisListResponse],
+)
+async def list_analyses(
+    response: Response,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    page: Annotated[int, Query(ge=1, le=10_000)] = 1,
+    size: Annotated[int, Query(ge=1, le=100)] = 20,
+    # customers.id is a 32-bit integer.
+    customer_id: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
+) -> ApiResponse[VoiceAnalysisListResponse]:
+    response.headers["Cache-Control"] = "no-store"
+    result = await list_voice_analyses(
+        user,
+        session,
+        page=page,
+        size=size,
+        customer_id=customer_id,
+    )
+    return ApiResponse[VoiceAnalysisListResponse].ok(data=result)
 
 
 @router.get(
