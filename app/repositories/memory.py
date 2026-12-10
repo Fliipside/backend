@@ -1,9 +1,20 @@
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.memory import MemoryIngestJob, MemoryIngestStatus
+from app.models.interaction import Interaction
+from app.models.memory import (
+    MemoryChunk,
+    MemoryConversation,
+    MemoryFact,
+    MemoryIngestJob,
+    MemoryIngestStatus,
+    MemoryPerson,
+)
+from app.schemas.memory import ChunksResult, ConversationRef, ExtractionResult
 
 
 async def get_memory_ingest_job(
@@ -50,3 +61,90 @@ async def list_queued_job_ids(session: AsyncSession) -> list[UUID]:
         .order_by(MemoryIngestJob.create_at)
     )
     return list(result.scalars())
+
+
+def _unfinished_jobs():
+    return (
+        select(MemoryIngestJob.id)
+        .join(Interaction, Interaction.id == MemoryIngestJob.interaction_id)
+        .where(MemoryIngestJob.status.in_([MemoryIngestStatus.QUEUED, MemoryIngestStatus.PROCESSING]))
+    )
+
+
+async def list_ready_job_ids(session: AsyncSession, now: datetime) -> list[UUID]:
+    # Consider the oldest unfinished conversation before filtering by retry time.
+    # Later conversations need its changes to people, facts and promises.
+    ranked = _unfinished_jobs().add_columns(
+        MemoryIngestJob.retry_at,
+        Interaction.occurred_at,
+        func.row_number().over(
+            partition_by=Interaction.customer_id,
+            order_by=(Interaction.occurred_at, MemoryIngestJob.create_at, MemoryIngestJob.id),
+        ).label("rank"),
+    ).subquery()
+    result = await session.scalars(
+        select(ranked.c.id)
+        .where(ranked.c.rank == 1, or_(ranked.c.retry_at.is_(None), ranked.c.retry_at <= now))
+        .order_by(ranked.c.occurred_at, ranked.c.id)
+        .limit(100)
+    )
+    return list(result)
+
+
+async def oldest_unfinished_job_id(session: AsyncSession, customer_id: int) -> UUID | None:
+    return await session.scalar(
+        _unfinished_jobs()
+        .where(Interaction.customer_id == customer_id)
+        .order_by(Interaction.occurred_at, MemoryIngestJob.create_at, MemoryIngestJob.id)
+        .limit(1)
+    )
+
+
+async def load_memory(session: AsyncSession, customer_id: int) -> dict:
+    stored = (
+        select(MemoryConversation.job_id, MemoryIngestJob.voice_job_id, Interaction)
+        .join(MemoryIngestJob, MemoryIngestJob.id == MemoryConversation.job_id)
+        .join(Interaction, Interaction.id == MemoryIngestJob.interaction_id)
+        .where(Interaction.customer_id == customer_id)
+        .order_by(Interaction.occurred_at, MemoryIngestJob.voice_job_id)
+    )
+    conversations = [
+        ConversationRef(
+            id=str(voice_job_id), kind=interaction.kind,
+            occurred_at=interaction.occurred_at, title=interaction.title,
+        ).model_dump(mode="json")
+        for _, voice_job_id, interaction in await session.execute(stored)
+    ]
+    customer_jobs = stored.with_only_columns(MemoryConversation.job_id).order_by(None)
+    people = await session.scalars(
+        select(MemoryPerson.data).where(MemoryPerson.source_job_id.in_(customer_jobs)).order_by(MemoryPerson.id)
+    )
+    facts = await session.scalars(
+        select(MemoryFact.data).where(MemoryFact.source_job_id.in_(customer_jobs)).order_by(MemoryFact.id)
+    )
+    return {"conversations": conversations, "people": list(people), "facts": list(facts)}
+
+
+async def save_memory(
+        session: AsyncSession,
+        job_id: UUID,
+        extraction: ExtractionResult,
+        chunks: ChunksResult,
+) -> None:
+    session.add(MemoryConversation(
+        job_id=job_id, extraction_model=extraction.model, embedding_model=chunks.model,
+    ))
+    await session.flush()
+    for model, items in ((MemoryPerson, extraction.people), (MemoryFact, extraction.facts)):
+        if items:
+            insert_rows = insert(model).values([
+                {"id": item.id, "source_job_id": job_id, "data": item.model_dump(mode="json")}
+                for item in items
+            ])
+            await session.execute(insert_rows.on_conflict_do_update(
+                index_elements=[model.id], set_={"data": insert_rows.excluded.data},
+            ))
+    session.add_all([
+        MemoryChunk(job_id=job_id, position=position, **chunk.model_dump())
+        for position, chunk in enumerate(chunks.chunks)
+    ])

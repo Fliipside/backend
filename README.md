@@ -19,7 +19,7 @@ app/
 └── core/               # 환경 설정, 공통 오류, 인증 보안
 ```
 
-라우터는 HTTP 입력·출력을 처리하고, 서비스는 DB·Redis·외부 AI 호출을 조합합니다. SQL 쿼리는 `repositories/`에 둡니다. PostgreSQL이 원본 서비스 데이터의 저장소이며, 관계 분석의 임베딩과 유사도 검색은 **같은 PostgreSQL의 pgvector 확장**을 사용합니다. 벡터 차원, 테이블, 인덱스, 마이그레이션은 실제 임베딩 모델과 데이터 요구사항이 정해지면 추가합니다.
+라우터는 HTTP 입력·출력을 처리하고, 서비스는 DB·Redis·외부 AI 호출을 조합합니다. SQL 쿼리는 `repositories/`에 둡니다. PostgreSQL이 원본 서비스 데이터의 저장소이며, 관계 분석의 임베딩과 유사도 검색은 **같은 PostgreSQL의 pgvector 확장**을 사용합니다. 대화 기억 워커는 AI의 bge-m3 기본 설정에 맞춰 1024차원 벡터를 저장합니다.
 
 `app/main.py`는 설정된 PostgreSQL 연결 풀, Redis 클라이언트, 외부 AI HTTP 클라이언트, 오브젝트 스토리지 클라이언트를 앱 시작 시 만들고 종료 시 닫습니다. 설정이 없는 연결은 만들지 않으므로 로컬에서 API 골격을 단독 실행할 수 있습니다.
 
@@ -70,36 +70,40 @@ python -m app.workers.voice_analysis
 
 ## 대화 기억 처리 큐 (memory ingest)
 
-분석이 끝난 대화는 대화 기억 처리(정보 추출, 검색용 벡터 저장)로 넘어갑니다. 이 저장소에는 **큐에 넣는 쪽만** 있습니다. 큐에서 꺼내 처리하는 워커는 아직 없고, 아래 내용을 보고 만듭니다.
+음성 워커는 분석 결과와 `memory_ingest_jobs`의 대기 행을 같은 트랜잭션에 저장한 뒤 Redis에 작업 UUID를 넣습니다. 기억 워커는 성공한 음성 분석의 대화록과 대화 메타데이터를 읽고, 음성 작업 UUID와 발화 순번으로 근거 ID를 만듭니다.
 
-```text
-음성 워커 → 분석 성공: voice_analysis_jobs를 succeeded로 바꾸는 같은 트랜잭션에서
-              memory_ingest_jobs 행(queued) 생성 → 커밋 → Redis 큐에 memory_ingest_jobs.id 등록
-꺼내는 워커 → 큐에서 id를 꺼냄 → memory_ingest_jobs 행에서 voice_job_id, interaction_id를 읽음
-              → voice_analysis_jobs.result(대화록)를 읽어 처리 → 결과를 interaction_id 아래에 저장
+`AI_SERVICE_URL`은 음성 워커와 같은 AI API 기본 주소를 사용합니다(예: `http://ai:8000/api/v1/`). 기억 워커는 `memory/chunks`로 발화 청크와 벡터를 받고, `memory/extract`로 이번 대화에서 추가되거나 변경된 사람과 정보를 받습니다. AI 서비스의 추출 제공자와 1024차원 임베딩 모델이 준비되어 있어야 합니다.
+
+- 기억의 범위는 `interactions.customer_id`입니다. 이름이 같은 회사라도 다른 고객 레코드의 기억은 섞이지 않습니다. 같은 고객의 대기 작업은 대화 시각 순으로 처리하며, 먼저 처리한 사람과 정보, 대화 목록을 다음 추출 요청에 전달합니다.
+- `memory_conversations`에 작업별 추출·임베딩 모델을 기록합니다. `memory_people`과 `memory_facts`에는 AI가 준 ID로 사람과 정보를 추가하거나 갱신합니다. `memory_chunks`에는 원문, 임베딩 입력문, 시간 범위, 발화 ID, `vector(1024)`를 저장합니다. 작업 행의 `interaction_id`로 원래 대화를 찾을 수 있습니다.
+- 저장과 `succeeded` 상태 변경은 한 트랜잭션이며, 커밋 이후 Redis에서 작업을 제거합니다. 중복으로 도착한 완료 작업은 건너뜁니다. PostgreSQL 세션 잠금으로 한 소비자만 처리합니다.
+- Redis 큐 `flipside:memory-ingest`의 `pending`, `processing`, `delayed`에는 작업 UUID만 들어갑니다. 워커는 시작 및 실행 중에 끊긴 처리와 Redis에서 누락된 대기 행을 복구합니다. 실행 중 중단된 작업은 같은 시도 번호로 다시 실행합니다.
+- AI 연결 실패, 타임아웃, 429, 5xx는 최대 `MEMORY_INGEST_MAX_ATTEMPTS`회(기본 3회) 처리합니다. `Retry-After`가 있으면 우선 적용하고, 기본 간격은 `MEMORY_INGEST_RETRY_BASE_SECONDS × 2^(시도-1)`(기본 30초부터)입니다. 재시도 시각은 `retry_at`에도 저장합니다. 설정 누락이나 잘못된 대화록·응답은 `failed`와 오류 코드로 기록합니다.
+
+PostgreSQL과 Redis를 설정한 환경에서 마이그레이션을 적용하고 기억 워커를 별도 프로세스로 실행합니다.
+
+```bash
+alembic upgrade head
+python -m app.workers.memory_ingest
 ```
 
-- **큐 이름**: `flipside:memory-ingest` (코드: `app/models/memory.py`의 `MEMORY_INGEST_QUEUE`). `app/clients/job_queue.py`의 `RedisJobQueue`를 그대로 씁니다. Redis 키는 `flipside:memory-ingest:pending`(대기 목록), `:processing`(처리 중), `:delayed`(재시도 대기, sorted set)이고 만료(TTL)는 없습니다.
-- **큐에 들어가는 값**: `memory_ingest_jobs.id`(UUID 문자열) 하나뿐입니다. 예: `"3f0c1f0e-6a5b-4d0e-9a51-0c8a5d2f7b11"`. `voice_job_id`와 `interaction_id`는 큐에 넣지 않으므로 그 행에서 읽습니다.
-- **`memory_ingest_jobs` 테이블** (이 테이블이 원본이고, Redis에는 id만 있습니다):
+PostgreSQL에서 작업 상태와 저장 결과를 확인할 수 있습니다. 아래 쿼리는 최근 작업 20건의 결과를 표시합니다.
 
-  | 컬럼 | 뜻 |
-  | --- | --- |
-  | `id` | UUID. 큐에 들어가는 값 |
-  | `voice_job_id` | `voice_analysis_jobs.id`. 유일(음성 작업 1건에 행 1개). 대화록은 이 작업의 `result`(`speakers`, `utterances`)에 있습니다 |
-  | `interaction_id` | `interactions.id`. 처리 결과를 저장할 대화. 고객은 `interactions.customer_id`, 사용자는 `interactions.owner_user_id`입니다 |
-  | `status` | `queued`(대기) → `processing`(처리 중) → `succeeded` 또는 `failed`. 음성 워커는 `queued`로 만들기만 합니다 |
-  | `attempts` | 처리 시도 횟수. 0으로 만듭니다 |
-  | `error_code`, `error_message` | 실패 사유. `NULL`로 만듭니다 |
-  | `create_at`, `update_at` | 행 생성·수정 시각 |
-  | `started_at`, `finished_at` | 처리 시작·종료 시각. `NULL`로 만듭니다 |
+```sql
+SELECT j.id, j.voice_job_id, j.interaction_id, j.status, j.attempts,
+       j.retry_at, j.error_code, j.started_at, j.finished_at,
+       c.extraction_model, c.embedding_model,
+       (SELECT count(*) FROM memory_people p WHERE p.source_job_id = j.id) AS new_people,
+       (SELECT count(*) FROM memory_facts f WHERE f.source_job_id = j.id) AS new_facts,
+       (SELECT count(*) FROM memory_chunks k WHERE k.job_id = j.id) AS chunks,
+       (SELECT vector_dims(k.vector) FROM memory_chunks k WHERE k.job_id = j.id LIMIT 1) AS vector_dims
+FROM memory_ingest_jobs j
+LEFT JOIN memory_conversations c ON c.job_id = j.id
+ORDER BY j.create_at DESC
+LIMIT 20;
+```
 
-  `status`를 `processing` 이후로 바꾸는 것과 `attempts`, `error_*`, `started_at`, `finished_at`을 채우는 것은 꺼내는 워커의 몫입니다.
-- **넣는 조건**: 음성 분석이 `succeeded`가 된 작업만 넣습니다. 실패했거나 재시도 대기 중인 작업은 넣지 않습니다. `interaction_id`가 `NULL`인 예전 작업은 결과를 저장할 대화가 없으므로 성공해도 넣지 않습니다.
-- **중복 없음**: `voice_job_id`가 유일하고, 음성 워커는 행이 이미 있으면 새로 만들지 않습니다. 다만 큐가 같은 id를 한 번만 전달한다고 보장하지는 않으므로(워커가 처리 도중 멈추면 같은 id를 다시 꺼냅니다), 꺼내는 워커는 행의 `status`를 먼저 보고 `succeeded`·`failed`면 건너뛰어야 합니다.
-- **큐 등록 실패**: 커밋 뒤 Redis에 넣다가 실패해도 음성 분석은 `succeeded`로 두고 로그만 남깁니다. 행은 `queued`로 남습니다.
-- **재적재**: 음성 워커는 시작할 때 `status`가 `queued`인 행 중 Redis(`pending`, `processing`, `delayed` 어디에도)에 없는 id를 다시 넣습니다. `processing` 목록을 `pending`으로 되돌리는 것(`recover_processing`)과 `processing` 상태 행의 복구는 꺼내는 워커가 시작할 때 직접 합니다. 음성 워커는 이 큐의 `processing`을 건드리지 않습니다.
-- **삭제**: 음성 작업이나 대화가 삭제되면 `memory_ingest_jobs` 행도 함께 삭제됩니다. 큐에 남은 id로 행을 찾지 못하면 꺼내는 워커는 그 id를 버리면 됩니다.
+`new_people`과 `new_facts`는 해당 작업에서 처음 생긴 항목 수입니다. 이전 대화에서 생긴 항목의 변경 내용은 기존 행의 `data`에 반영됩니다. 통합 테스트를 실행하려면 마이그레이션을 적용한 별도 테스트 DB와 Redis를 `MEMORY_TEST_DATABASE_URL`, `MEMORY_TEST_REDIS_URL`로 지정하고 `python -m pytest tests/workers/test_memory_ingest.py`를 실행합니다.
 
 ## 이미지 업로드
 
