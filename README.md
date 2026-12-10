@@ -385,6 +385,64 @@ WHERE is_active AND id IN ('<관리자 계정 UUID>', '<관리자1 계정 UUID>'
 - **설정**: `LIVEKIT_URL`(클라이언트가 접속할 `wss://` 주소), `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`(32바이트 이상)을 모두 채웁니다. 일부만 채우면 서버가 시작되지 않고, 모두 비우면 이 API만 `503 SERVICE_UNAVAILABLE`을 반환합니다. 키와 시크릿은 LiveKit 서버의 `LIVEKIT_KEYS`와 같은 값이어야 합니다.
 - **backend 웹소켓**: 두지 않습니다. 시그널링과 미디어는 클라이언트가 LiveKit 서버와 직접 주고받습니다. 상대에게 전화가 왔다고 알리는 기능은 여기에 없습니다.
 
+### 미팅 예약과 목록
+
+화상 미팅 화면의 "예정된 미팅"과 "지난 미팅" 목록은 PostgreSQL `meetings` 테이블이 원본입니다. 예약할 때는 저장만 하고, "시작"을 누를 때 방과 초대코드를 만듭니다.
+
+```text
+호스트 → POST /api/v1/livekit/meetings/scheduled  (title, customer_id, scheduled_at) → 201, 저장만
+       → GET  /api/v1/livekit/meetings?status=upcoming|past&page=1&size=20
+       → POST /api/v1/livekit/meetings/{meeting_id}/start → 방·초대코드 생성, started_at 기록 → 200 (토큰 + 초대코드)
+       → POST /api/v1/livekit/meetings/{meeting_id}/end   → ended_at 기록 → 200
+```
+
+- **본인 미팅만**: 목록, 시작, 종료는 모두 로그인 사용자 본인의 미팅만 다룹니다. 회사 관리자도 구성원의 미팅을 보지 않습니다. 팀 공유처럼 사용자가 직접 공개하는 기능이 없으므로 팀원에게도 보이지 않습니다. 남의 미팅과 없는 미팅은 같은 `404 SCHEDULED_MEETING_NOT_FOUND`입니다.
+- **고객**: `customer_id`는 선택입니다. 보내면 본인 고객이어야 하며, 남의 고객과 없는 고객은 같은 `404 CUSTOMER_NOT_FOUND`입니다. 고객을 삭제해도 미팅은 남고 `customer_id`, `customer_name`, `customer_company`가 `null`이 됩니다.
+- **시각**: `scheduled_at`은 시간대가 있는 ISO 8601이어야 합니다(예: `2026-12-10T14:00:00+09:00`). 시간대가 없으면 `422`입니다. 서버는 UTC로 저장하고 응답도 UTC로 돌려줍니다.
+- **상태 구분** (요청 시각 기준)
+  - `upcoming`: `ended_at`이 비어 있고 `scheduled_at`이 아직 지나지 않은 미팅(같은 시각 포함), `scheduled_at` 오름차순
+  - `past`: `ended_at`이 있거나 `scheduled_at`이 지난 미팅, `scheduled_at` 내림차순(최신순)
+  - 진행 중인 미팅도 예약 시각이 지나면 `past`에 나옵니다. 예약 시각 전에 미리 시작한 미팅은 끝내기 전까지 `upcoming`에 남습니다.
+- **페이지**: 음성 분석 이력 목록(`GET /api/v1/voice/analyses`)과 같은 형식입니다. 쿼리는 `status`(필수), `page`(1~10000, 기본 1), `size`(1~100, 기본 20)이고, 응답은 `items`, `page`, `size`, `total`, `has_next`입니다. 각 항목은 `meeting_id`, `title`, `customer_id`, `customer_name`, `customer_company`, `scheduled_at`, `started_at`, `ended_at`입니다. 방 이름은 목록에 넣지 않습니다.
+- **시작**: 응답은 `POST /api/v1/livekit/meetings`와 같은 필드(`url`, `token`, `room_name`, `identity`, `expires_in`, `invite_code`, `invite_expires_in`)에 `meeting_id`, `started_at`을 더한 것입니다. 다시 시작하면 같은 방에 새 초대코드를 발급하고 `started_at`은 처음 값을 유지합니다. 종료한 미팅은 `409 MEETING_ALREADY_ENDED`입니다. LiveKit 설정이 없으면 `503`입니다.
+- **종료**: `ended_at`을 기록하고 미팅 항목을 돌려줍니다. 이미 끝난 미팅에 다시 보내도 성공하며 처음 종료 시각을 유지합니다. 시작하지 않은 미팅도 종료할 수 있습니다(지난 미팅으로 옮겨집니다). 이미 발급한 초대코드는 만료될 때까지 그대로입니다.
+- **바로 시작한 미팅**: `POST /api/v1/livekit/meetings`는 예전처럼 Redis에만 초대코드를 두고 `meetings` 행을 만들지 않으므로 지난 미팅에 나오지 않습니다.
+- **데모 데이터**: 데모 계정에 데모 고객(`flipside-demo.json`의 `customers`)이 있으면 아래 명령으로 같은 파일의 `video_meetings`를 넣습니다. 고객은 이메일, 회사명, 담당자명이 모두 같아야 하며 하나라도 없으면 아무것도 넣지 않습니다. 다시 실행해도 중복으로 들어가지 않습니다.
+
+  ```bash
+  python -m app.db.demo_meetings --owner-email <데모 계정 이메일> --fixture ../data/fixtures/flipside-demo.json
+  ```
+
+#### Request 예시
+
+`POST /api/v1/livekit/meetings/scheduled` (`Authorization: Bearer <token>`)
+
+```json
+{
+    "title": "ERP 연동 기술 검토",
+    "customer_id": 1,
+    "scheduled_at": "2026-12-10T14:00:00+09:00"
+}
+```
+
+`GET /api/v1/livekit/meetings` (`Authorization: Bearer <token>`, 쿼리 파라미터)
+
+```json
+{
+    "status": "upcoming",
+    "page": 1,
+    "size": 20
+}
+```
+
+`POST /api/v1/livekit/meetings/{meeting_id}/start`, `POST /api/v1/livekit/meetings/{meeting_id}/end` (`Authorization: Bearer <token>`, 경로 파라미터, 본문 없음)
+
+```json
+{
+    "meeting_id": "32ee41e4-25f7-5f02-bc28-0fe88eba61ad"
+}
+```
+
 ### LiveKit 서버 배포
 
 설정 파일은 [`deploy/livekit/livekit.yaml`](deploy/livekit/livekit.yaml)이며 서버의 `~/flipside/livekit/livekit.yaml`에 둡니다. 키와 시크릿은 설정 파일에 적지 않고 서버의 `~/flipside/.env`에 `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`으로 둡니다. 서버 compose에는 아래 서비스가 있어야 합니다.
@@ -473,6 +531,10 @@ uvicorn app.main:app --reload
 | `POST /api/v1/livekit/token`     | 통화 방 입장용 LiveKit 토큰 발급 (`room_name` 필수, 인증 필요) |
 | `POST /api/v1/livekit/meetings`  | 화상미팅 생성, 201 (초대코드와 호스트 토큰 발급, 인증 필요) |
 | `POST /api/v1/livekit/meetings/join` | 초대코드로 화상미팅 입장 토큰 발급 (`invite_code` 필수, 비회원은 `name` 필수, 인증 선택) |
+| `POST /api/v1/livekit/meetings/scheduled` | 화상미팅 예약, 201 (`title`, `scheduled_at` 필수, `customer_id` 선택, 저장만, 인증 필요) |
+| `GET /api/v1/livekit/meetings`   | 본인 미팅 목록 (`status=upcoming\|past` 필수, `page`, `size`, 인증 필요) |
+| `POST /api/v1/livekit/meetings/{meeting_id}/start` | 예약한 미팅 시작: 방·초대코드 생성, 호스트 토큰 발급, `started_at` 기록 (본인 것만) |
+| `POST /api/v1/livekit/meetings/{meeting_id}/end` | 미팅 종료 기록, `ended_at` (본인 것만) |
 | `POST /api/v1/customers`          | 고객 등록, 201 (`company_name`, `name` 필수, 인증 필요) |
 | `GET /api/v1/customers`           | 내가 등록한 고객 목록, 최근 등록 순   |
 | `GET /api/v1/customers/{customer_id}` | 고객 단건 조회 (본인 것만)        |
