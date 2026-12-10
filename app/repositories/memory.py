@@ -3,7 +3,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.memory import MemoryIngestJob, MemoryIngestStatus
+from app.models.memory import CustomerMemory, MemoryIngestJob, MemoryIngestStatus
 
 
 async def get_memory_ingest_job(
@@ -50,3 +50,42 @@ async def list_queued_job_ids(session: AsyncSession) -> list[UUID]:
         .order_by(MemoryIngestJob.create_at)
     )
     return list(result.scalars())
+
+
+EMPTY_MEMORY_STATE = {"conversations": [], "people": [], "facts": []}
+
+
+async def get_customer_memory(
+        session: AsyncSession,
+        owner_user_id: UUID,
+        company_name: str,
+) -> CustomerMemory | None:
+    return await session.get(CustomerMemory, (owner_user_id, company_name))
+
+
+async def list_customer_memories(
+        session: AsyncSession,
+        owner_user_ids: list[UUID],
+) -> list[CustomerMemory]:
+    result = await session.execute(
+        select(CustomerMemory).where(CustomerMemory.owner_user_id.in_(owner_user_ids))
+    )
+    return list(result.scalars())
+
+
+async def save_customer_memory(
+        session: AsyncSession,
+        *,
+        owner_user_id: UUID,
+        company_name: str,
+        state: dict,
+) -> CustomerMemory:
+    """Insert or replace the whole state for (owner, company)."""
+    memory = await get_customer_memory(session, owner_user_id, company_name)
+    if memory is None:
+        memory = CustomerMemory(owner_user_id=owner_user_id, company_name=company_name, state=state)
+        session.add(memory)
+    else:
+        memory.state = state
+    await session.flush()
+    return memory
