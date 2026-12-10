@@ -202,7 +202,7 @@ SET is_platform_admin = TRUE
 WHERE id = '<확인한 운영자 UUID>' AND is_active;
 ```
 
-세 API는 `Authorization: Bearer <access_token>`이 필요합니다. 성공 응답은
+관리자 API는 `Authorization: Bearer <access_token>`이 필요합니다. 성공 응답은
 `{"success":true,"code":"SUCCESS","message":"요청이 성공적으로 처리되었습니다.","data":...}` 형식입니다.
 오류 응답은 `success: false`, `data: null`과 아래 오류 코드 및 메시지를 반환합니다.
 
@@ -254,6 +254,7 @@ WHERE id = '<확인한 운영자 UUID>' AND is_active;
   "email":"manager@example.com",
   "nickname":"관리자",
   "company_id":"00000000-0000-4000-8000-000000000001",
+  "team_id":null,
   "is_company_admin":true,
   "is_active":true
 }
@@ -294,6 +295,7 @@ WHERE id = '<확인한 운영자 UUID>' AND is_active;
       "email":"manager@example.com",
       "nickname":"관리자",
       "company_id":"00000000-0000-4000-8000-000000000001",
+      "team_id":null,
       "is_company_admin":true,
       "is_active":true
     }
@@ -307,21 +309,66 @@ WHERE id = '<확인한 운영자 UUID>' AND is_active;
 | 401 | UNAUTHORIZED | 인증이 필요합니다. | 모든 관리자 API, 인증 헤더 누락 시 |
 | 403 | INACTIVE_USER | 비활성화된 사용자입니다. | 모든 관리자 API |
 | 403 | ADMIN_FORBIDDEN | 관리자 권한이 필요합니다. | 모든 관리자 API |
-| 404 | COMPANY_NOT_FOUND | 회사를 찾을 수 없습니다. | 소속 지정 |
-| 404 | ACCOUNT_NOT_FOUND | 일치하는 회원 정보가 없습니다. | 소속 지정 |
+| 404 | COMPANY_NOT_FOUND | 회사를 찾을 수 없습니다. | 회사 소속 지정, 플랫폼 관리자 팀 소속 변경 |
+| 404 | ACCOUNT_NOT_FOUND | 일치하는 회원 정보가 없습니다. | 회사 소속 지정, 팀 소속 변경 |
 | 422 | INVALID_REQUEST | 요청 값이 올바르지 않습니다. | 모든 관리자 API |
 | 503 | SERVICE_UNAVAILABLE | Database is not configured | 모든 관리자 API |
 | 500 | INTERNAL_SERVER_ERROR | 서버 내부 오류가 발생했습니다. | 모든 관리자 API |
 
+### 팀원 배정·이동·해제
+
+| 메서드 | 경로 | 권한 |
+| --- | --- | --- |
+| PUT | `/api/v1/admin/companies/{company_id}/members/{user_id}/team` | 활성 플랫폼 관리자. 지정한 회사의 구성원만 변경 |
+| PUT | `/api/v1/company-admin/members/{user_id}/team` | 활성 회사 관리자. 자신의 회사 구성원만 변경 |
+
+팀을 처음 배정하거나 옮길 때 `team_id`에 UUID를 전달합니다. 새 팀은 새 UUID를 생성해
+배정할 구성원에게 공통으로 사용하면 됩니다. 해제할 때는 `{"team_id":null}`을 전달합니다.
+팀의 범위는 **회사 UUID와 팀 UUID의 조합**으로 정해집니다. 서로 다른 회사에서 같은 팀
+UUID를 사용해도 각 회사의 팀과 공유 기록은 독립적입니다. 회사 미배정 계정은 플랫폼
+관리자가 먼저 회사에 배정해야 합니다. 요청한 회사에 대상 계정이 없으면 `ACCOUNT_NOT_FOUND`를
+반환합니다.
+
+**Request**
+
+`PUT /api/v1/company-admin/members/00000000-0000-4000-8000-000000000002/team`
+
+```json
+{"team_id":"00000000-0000-4000-8000-000000000003"}
+```
+
+**Response 200의 data**
+
+```json
+{
+  "id":"00000000-0000-4000-8000-000000000002",
+  "email":"manager@example.com",
+  "nickname":"관리자",
+  "company_id":"00000000-0000-4000-8000-000000000001",
+  "team_id":"00000000-0000-4000-8000-000000000003",
+  "is_company_admin":true,
+  "is_active":true
+}
+```
+
+팀 소속 변경은 회사 소속과 관리자 권한에 영향을 주지 않습니다. 값이 바뀌면
+`admin_audit_events`의 `team_membership_updated` 이벤트에 수행자, 대상 회사, 대상 계정,
+변경 전후 팀 UUID를 저장합니다. 같은 값을 반복하면 현재 소속을 반환합니다.
+회사 이동으로 팀 소속이 해제되는 경우에는 기존 `company_membership_updated` 이벤트에
+변경 전후 팀 UUID가 함께 기록됩니다.
+
+로컬 검증에는 `postman/collections/team-membership` 컬렉션을 사용할 수 있습니다.
+`base_url`, `company_id`, `member_id`, `team_id`, `platform_token`, `company_token`을
+테스트 환경에 지정합니다. 컬렉션은 지정된 테스트 계정을 배정한 후 해제합니다.
+
 ## 팀원 보기
 
-운영자가 소속을 확인한 계정에 같은 UUID를 `users.team_id`로 지정하면 한 팀이 됩니다. 가입 시 입력하는 `users.company`는 표시용입니다. 마이그레이션은 기존 계정의 팀을 자동으로 지정하지 않습니다. 운영 DB에 적용할 때에는 회사명 검색 결과 전체를 변경하는 대신, 확인한 계정의 UUID를 지정합니다.
-
-```sql
-UPDATE users
-SET team_id = '<팀 UUID>'
-WHERE is_active AND id IN ('<관리자 계정 UUID>', '<관리자1 계정 UUID>');
-```
+팀을 옮기거나 해제하면 변경이 성공한 뒤의 목록과 상세 조회부터 이전 팀 공유 기록이
+조회 범위에서 빠집니다. 이전 팀원도 이동하거나 해제된 구성원의 기록을 조회할 수
+없습니다. 공유 기록은 공유 당시 회사와 팀 범위에 보관됩니다. 같은 회사의 같은 팀으로
+복귀하면 기존 공유 기록을 다시 볼 수 있습니다. 기존 회사 미배정 계정에 처음 회사를
+배정하면 현재 팀에 공유된 기록도 함께 회사 범위를 부여받습니다.
+마이그레이션 시 소유자의 현재 팀과 일치하는 기존 공유 기록에 현재 회사 UUID를 기록합니다.
 
 대화 기록 화면의 공유 버튼을 누르면 그 시점의 제목, 날짜, 종류, 분석 요약, 전사 내용이 팀에 공개됩니다. 공유를 해제하면 이후 팀 조회에서 빠집니다. 원래 고객 목록과 거래 이력은 각 계정에서 관리합니다.
 

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import and_, delete, or_, select, tuple_
+from sqlalchemy import and_, delete, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -33,7 +33,8 @@ def _visible_records(viewer_id: UUID):
             viewer.is_active.is_(True),
             User.is_active.is_(True),
             User.team_id == TeamRecord.team_id,
-            viewer.company_id.is_not_distinct_from(User.company_id),
+            User.company_id.is_not_distinct_from(TeamRecord.company_id),
+            viewer.company_id.is_not_distinct_from(TeamRecord.company_id),
         )
     )
 
@@ -72,4 +73,16 @@ async def withdraw_record(session: AsyncSession, owner_id: UUID, record_id: str)
         delete(TeamRecord).where(
             TeamRecord.owner_user_id == owner_id, TeamRecord.record_id == record_id,
         ),
+    )
+
+
+async def assign_legacy_records_to_company(
+    session: AsyncSession, owner_id: UUID, team_id: UUID, company_id: UUID,
+) -> None:
+    await session.execute(
+        update(TeamRecord).where(
+            TeamRecord.owner_user_id == owner_id,
+            TeamRecord.team_id == team_id,
+            TeamRecord.company_id.is_(None),
+        ).values(company_id=company_id),
     )
