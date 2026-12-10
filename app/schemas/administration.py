@@ -24,6 +24,12 @@ class CompanyMembershipUpdate(BaseModel):
     is_company_admin: StrictBool
 
 
+class TeamMembershipUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    team_id: UUID | None
+
+
 class CompanyMember(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -31,6 +37,7 @@ class CompanyMember(BaseModel):
     email: str
     nickname: str
     company_id: UUID
+    team_id: UUID | None
     is_company_admin: bool
     is_active: bool
 

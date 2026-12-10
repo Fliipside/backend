@@ -86,6 +86,7 @@ async def publish_record(
         owner_user_id=owner.id,
         record_id=record_id,
         team_id=owner.team_id,
+        company_id=owner.company_id,
         customer_id=customer.id,
         record_date=payload.date,
         content=content,

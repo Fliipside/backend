@@ -21,6 +21,7 @@ class TeamRecord(Base):
     owner_user_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     record_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     team_id: Mapped[UUID] = mapped_column(Uuid)
+    company_id: Mapped[UUID | None] = mapped_column(Uuid)
     customer_id: Mapped[int] = mapped_column(Integer)
     record_date: Mapped[date] = mapped_column(Date)
     content: Mapped[dict] = mapped_column(JSON)
