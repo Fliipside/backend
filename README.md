@@ -497,13 +497,19 @@ docker run --rm -p 8000:8000 flipside-backend
 
 운영 환경에서는 연결 설정을 환경 변수나 비밀 관리 서비스로 주입합니다.
 
-워커는 같은 이미지를 command만 바꿔 별도 컨테이너로 실행합니다. 서버의 compose 파일에 `backend-worker` 서비스가 있어야 CI 배포가 성공합니다.
+워커는 같은 이미지를 command만 바꿔 별도 컨테이너로 실행합니다. 서버의 compose 파일에 `backend-worker`, `memory-worker` 서비스가 있어야 CI 배포가 성공합니다. `memory-worker`는 고객사 기억을 통째로 덮어써 저장하므로 반드시 1개만 띄웁니다.
 
 ```yaml
   backend-worker:
     image: yjs0120/spring-boot-app:flipside-backend
     container_name: flipside-backend-worker
     command: ["python", "-m", "app.workers.voice_analysis"]
+    restart: unless-stopped
+
+  memory-worker:
+    image: yjs0120/spring-boot-app:flipside-backend
+    container_name: flipside-memory-worker
+    command: ["python", "-m", "app.workers.memory_ingest"]
     restart: unless-stopped
 ```
 
