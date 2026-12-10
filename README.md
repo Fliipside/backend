@@ -481,6 +481,9 @@ uvicorn app.main:app --reload
 | `POST /api/v1/customers/import`   | 고객 여러 명 가져오기 (최대 1,000명, 건너뛴 줄과 이유 응답) |
 | `GET /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 목록 (본인 것만) |
 | `POST /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 추가, 201 (본인 것만) |
+| `GET /api/v1/calendar?from=&to=` | 기간(한국 날짜, 최대 366일) 안의 대화(`interaction`)와 약속 마감일(`promise_due`). 내 것 + 팀원이 공유한 대화분 (`owned_by_me`로 구분) |
+| `GET /api/v1/next-actions`        | 내가 할 일로 남은 약속(담당 `me`, 미완료). 기한이 오늘(한국 날짜)보다 이전이면 `overdue: true`. 본인 것만 |
+| `GET /api/v1/customers/relationship-graph?company=` | 고객사 관계도(ai `memory/graph` 결과 그대로). 내 기억 우선, 없으면 팀원이 공유한 대화분만. 볼 수 있는 기억이 없으면 `404 MEMORY_NOT_FOUND` |
 | `POST /api/v1/relationship/infer` | 미구현 (501)                          |
 
 인증이 필요한 API는 `app/api/deps.py`의 `get_current_user` 의존성을 사용합니다.
