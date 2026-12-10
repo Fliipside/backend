@@ -191,6 +191,128 @@ python -m app.workers.voice_analysis
 - **거래 이력** (`customer_deals`): `outcome`은 `won`(수주) 또는 `lost`(실패), `amount`는 **원 단위** 정수(화면은 만 원으로 표시), `reason`(500자), `closed_on`(날짜). 최근 등록 순으로 돌려줍니다.
 
 
+## 관리자 API
+
+첫 단계는 Flipside 운영자의 회사 등록·소속 배정과 회사 관리자의 자사 구성원 조회입니다.
+`alembic upgrade head`를 적용한 뒤 운영 DB에서 본인이 확인한 기존 사용자 UUID에 최초 운영 권한을 지정합니다.
+
+```sql
+UPDATE users
+SET is_platform_admin = TRUE
+WHERE id = '<확인한 운영자 UUID>' AND is_active;
+```
+
+세 API는 `Authorization: Bearer <access_token>`이 필요합니다. 성공 응답은
+`{"success":true,"code":"SUCCESS","message":"요청이 성공적으로 처리되었습니다.","data":...}` 형식입니다.
+오류 응답은 `success: false`, `data: null`과 아래 오류 코드 및 메시지를 반환합니다.
+
+### 회사 등록
+
+| 속성 | 값 |
+| --- | --- |
+| end point | /api/v1/admin/companies |
+| 메서드 | POST |
+| 권한 | 활성 Flipside 운영자 |
+| 비고 | 회사는 UUID로 식별하며 같은 이름을 허용합니다. |
+| 스토리 | 비어 있음 |
+
+**Request**
+
+```json
+{"name":"노바테크"}
+```
+
+**Response 201의 data**
+
+```json
+{"id":"00000000-0000-4000-8000-000000000001","name":"노바테크"}
+```
+
+### 회사 소속 및 관리자 권한 지정
+
+| 속성 | 값 |
+| --- | --- |
+| end point | /api/v1/admin/companies/{company_id}/members/{user_id} |
+| 메서드 | PUT |
+| 권한 | 활성 Flipside 운영자 |
+| 비고 | 동일한 입력을 반복하면 기존 소속과 권한을 반환합니다. |
+| 스토리 | 비어 있음 |
+
+**Request**
+
+`PUT /api/v1/admin/companies/00000000-0000-4000-8000-000000000001/members/00000000-0000-4000-8000-000000000002`
+
+```json
+{"is_company_admin":true}
+```
+
+**Response 200의 data**
+
+```json
+{
+  "id":"00000000-0000-4000-8000-000000000002",
+  "email":"manager@example.com",
+  "nickname":"관리자",
+  "company_id":"00000000-0000-4000-8000-000000000001",
+  "is_company_admin":true,
+  "is_active":true
+}
+```
+
+같은 회사에 `false`를 보내면 관리자 권한을 해제합니다. 다른 회사로 옮기면 기존 팀 소속을
+해제합니다. 기존 미배정 계정에 회사를 처음 배정할 때는 기존 팀 ID를 유지합니다.
+팀 공유는 같은 팀 ID와 같은 회사 소속을 가진 계정 간에 동작하며, 두 계정이 모두 회사
+미배정인 경우에도 기존 팀 공유가 동작합니다. 기존 팀을 회사에 배정할 때 해당 팀의
+확인된 계정을 함께 배정해야 구성원 사이의 공유를 계속 볼 수 있습니다. 가입 시 입력한
+회사명은 표시용으로 유지합니다. 실제 소속·권한 변경과 회사 등록은
+`admin_audit_events`에 수행자와 변경 내용을 기록합니다.
+
+### 자사 구성원 조회
+
+| 속성 | 값 |
+| --- | --- |
+| end point | /api/v1/company-admin/members |
+| 메서드 | GET |
+| 권한 | 활성 회사 관리자 |
+| 비고 | 자신의 회사 구성원을 UUID 오름차순으로 반환합니다. |
+| 스토리 | 비어 있음 |
+
+**Request**
+
+`GET /api/v1/company-admin/members?limit=20`
+
+다음 페이지를 조회할 때는 `?limit=20&cursor=00000000-0000-4000-8000-000000000002`처럼
+직전 응답의 `next_cursor`를 전달합니다. `limit`은 1~100이며 기본값은 20입니다.
+
+**Response 200의 data**
+
+```json
+{
+  "items":[
+    {
+      "id":"00000000-0000-4000-8000-000000000002",
+      "email":"manager@example.com",
+      "nickname":"관리자",
+      "company_id":"00000000-0000-4000-8000-000000000001",
+      "is_company_admin":true,
+      "is_active":true
+    }
+  ],
+  "next_cursor":null
+}
+```
+
+| 상태 | 코드 | 메시지 | 적용 범위 |
+| --- | --- | --- | --- |
+| 401 | UNAUTHORIZED | 인증이 필요합니다. | 모든 관리자 API, 인증 헤더 누락 시 |
+| 403 | INACTIVE_USER | 비활성화된 사용자입니다. | 모든 관리자 API |
+| 403 | ADMIN_FORBIDDEN | 관리자 권한이 필요합니다. | 모든 관리자 API |
+| 404 | COMPANY_NOT_FOUND | 회사를 찾을 수 없습니다. | 소속 지정 |
+| 404 | ACCOUNT_NOT_FOUND | 일치하는 회원 정보가 없습니다. | 소속 지정 |
+| 422 | INVALID_REQUEST | 요청 값이 올바르지 않습니다. | 모든 관리자 API |
+| 503 | SERVICE_UNAVAILABLE | Database is not configured | 모든 관리자 API |
+| 500 | INTERNAL_SERVER_ERROR | 서버 내부 오류가 발생했습니다. | 모든 관리자 API |
+
 ## 팀원 보기
 
 운영자가 소속을 확인한 계정에 같은 UUID를 `users.team_id`로 지정하면 한 팀이 됩니다. 가입 시 입력하는 `users.company`는 표시용입니다. 마이그레이션은 기존 계정의 팀을 자동으로 지정하지 않습니다. 운영 DB에 적용할 때에는 회사명 검색 결과 전체를 변경하는 대신, 확인한 계정의 UUID를 지정합니다.
