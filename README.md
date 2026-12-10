@@ -34,8 +34,11 @@ app/
        → Redis 큐에 job_id 등록 → 202 (job_id, interaction_id)
 워커 → 큐에서 job_id를 꺼냄(processing) → 녹음 다운로드 → ai POST voice/analyze 호출
        → 성공: succeeded + result 저장, 대화 기억 처리 큐에 등록 / 실패: failed + error_code / 일시 오류: 지연 후 재시도
+앱 → GET /api/v1/voice/analyses?page=1&size=20&customer_id=  (본인 분석 이력 목록, 최신순)
 앱 → GET /api/v1/voice/analyses/{job_id}  (본인 작업만 조회)
 ```
+
+- **분석 이력 목록**(`GET /api/v1/voice/analyses`): 로그인 사용자 본인의 작업만 작업 등록 시각(`create_at`) 최신순으로 돌려줍니다. 같은 시각이면 `job_id` 역순입니다. 쿼리는 `page`(1부터, 최대 10000, 기본 1), `size`(1~100, 기본 20), `customer_id`(선택)입니다. 응답은 `items`, `page`, `size`, `total`, `has_next`입니다. 각 항목에는 `job_id`와 대화 정보(`interaction_id`, `customer_id`, `customer_name`, `customer_company`, `kind`, `title`, `occurred_at`), 처리 상태(`status`, `error_code`, `error_message`, `finished_at`)가 들어가며, 대화록(`result`)은 넣지 않으므로 `job_id`로 상세 조회 API를 부릅니다. 처리 중·실패 작업도 목록에 나옵니다. 대화 정보가 없는 예전 작업은 대화 정보가 모두 `null`이고, `customer_id`로 거르면 나오지 않습니다. 본인 고객이 아닌 `customer_id`는 없는 고객과 같이 `404 CUSTOMER_NOT_FOUND`입니다.
 
 - **작업 상태와 결과**는 PostgreSQL `voice_analysis_jobs` 테이블이 원본입니다. Redis에는 job_id만 들어갑니다.
 - **대화(`interactions`)**: 녹음 1건은 고객 1명과의 대화 1건입니다. `voice_analysis_jobs`는 처리 상태만 담고, 어떤 고객과의 어떤 대화인지는 `interactions` 테이블(`id` UUID, `customer_id`, `owner_user_id`, `kind`, `title`, `occurred_at`)에 둡니다. 작업은 `voice_analysis_jobs.interaction_id`로 대화를 가리킵니다. 이 테이블이 생기기 전에 만든 작업은 `interaction_id`가 `NULL`이고, 조회 응답의 `interaction_id`, `customer_id`, `kind`, `title`, `occurred_at`도 `null`입니다.
@@ -466,6 +469,7 @@ uvicorn app.main:app --reload
 | `POST /api/v1/emotion/infer`      | 외부 AI 서비스로 감정 분석 요청       |
 | `POST /api/v1/voice/enroll`       | 목소리 등록 (multipart `file`, 인증 필요) |
 | `POST /api/v1/voice/analyses`     | 음성 분석 작업 등록, 202 (multipart `file`, `customer_id` 필수, `kind`·`title`·`occurred_at` 선택, 인증 필요) |
+| `GET /api/v1/voice/analyses`     | 본인 음성 분석 이력 목록, 최신순 (`page`, `size`, `customer_id` 선택, 인증 필요) |
 | `GET /api/v1/voice/analyses/{job_id}` | 음성 분석 상태·결과와 대화 정보 조회 (본인 작업만) |
 | `POST /api/v1/images`             | 이미지 업로드, 201 (multipart `file`, 인증 필요) |
 | `GET /api/v1/images/{image_id}`   | 이미지 정보와 서명 URL 조회 (본인 것만) |
