@@ -459,3 +459,258 @@ def test_enroll_maps_ai_errors(
 
     assert response.status_code == status_code
     assert response.json()["code"] == code
+
+
+def set_job(
+    sessionmaker: async_sessionmaker,
+    job_id: str | UUID,
+    **values,
+) -> None:
+    async def update() -> None:
+        async with sessionmaker() as session:
+            job = await session.get(VoiceAnalysisJob, UUID(str(job_id)))
+            for name, value in values.items():
+                setattr(job, name, value)
+            await session.commit()
+
+    run(update())
+
+
+def add_old_job(
+    sessionmaker: async_sessionmaker,
+    email: str,
+    create_at: datetime,
+) -> UUID:
+    """A job created before interactions existed (no interaction_id)."""
+    job_id = uuid4()
+
+    async def add() -> None:
+        async with sessionmaker() as session:
+            user_id = (
+                await session.execute(select(User.id).where(User.email == email))
+            ).scalar_one()
+            session.add(VoiceAnalysisJob(
+                id=job_id,
+                user_id=user_id,
+                object_key=f"voice-recordings/{user_id}/{job_id}.m4a",
+                original_filename="old.m4a",
+                file_size=5,
+                create_at=create_at,
+            ))
+            await session.commit()
+
+    run(add())
+    return job_id
+
+
+BASE_TIME = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def test_list_analyses_returns_own_jobs_newest_first_with_interaction(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+) -> None:
+    owner = auth_header(client)
+    customer_id = create_customer(client, owner)
+    old_id = add_old_job(sessionmaker, "user@example.com", BASE_TIME)
+
+    queued = upload_analysis(
+        client, owner, customer_id=str(customer_id), kind="call", title="1차 통화",
+        occurred_at="2026-11-20T14:00:00+09:00",
+    ).json()["data"]
+    set_job(sessionmaker, queued["job_id"], create_at=BASE_TIME + timedelta(minutes=1))
+
+    processing = upload_analysis(client, owner, customer_id=str(customer_id)).json()["data"]
+    set_job(
+        sessionmaker, processing["job_id"], status="processing",
+        create_at=BASE_TIME + timedelta(minutes=2),
+    )
+
+    failed = upload_analysis(client, owner, customer_id=str(customer_id)).json()["data"]
+    set_job(
+        sessionmaker, failed["job_id"], status="failed", error_code="INVALID_AUDIO",
+        error_message="오디오를 처리할 수 없습니다.",
+        finished_at=BASE_TIME + timedelta(minutes=4),
+        create_at=BASE_TIME + timedelta(minutes=3),
+    )
+
+    succeeded = upload_analysis(client, owner, customer_id=str(customer_id)).json()["data"]
+    set_job(
+        sessionmaker, succeeded["job_id"], status="succeeded", result=ANALYSIS_DATA,
+        create_at=BASE_TIME + timedelta(minutes=5),
+    )
+
+    # Another user's job must not appear.
+    other = auth_header(client, "other@example.com")
+    upload_analysis(client, other)
+
+    response = client.get(ANALYSES_PATH, headers=owner)
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()["data"]
+    assert data["page"] == 1
+    assert data["size"] == 20
+    assert data["total"] == 5
+    assert data["has_next"] is False
+    items = data["items"]
+    assert [item["job_id"] for item in items] == [
+        succeeded["job_id"], failed["job_id"], processing["job_id"],
+        queued["job_id"], str(old_id),
+    ]
+    assert [item["status"] for item in items] == [
+        "succeeded", "failed", "processing", "queued", "queued",
+    ]
+    # The list never carries the transcript; the detail API does.
+    assert all("result" not in item for item in items)
+
+    failed_item = items[1]
+    assert failed_item["error_code"] == "INVALID_AUDIO"
+    assert failed_item["error_message"] == "오디오를 처리할 수 없습니다."
+    assert failed_item["finished_at"] is not None
+
+    queued_item = items[3]
+    assert queued_item["interaction_id"] == queued["interaction_id"]
+    assert queued_item["customer_id"] == customer_id
+    assert queued_item["customer_name"] == "김민준"
+    assert queued_item["customer_company"] == "노바테크"
+    assert queued_item["kind"] == "call"
+    assert queued_item["title"] == "1차 통화"
+    assert as_utc(datetime.fromisoformat(queued_item["occurred_at"])) == datetime(
+        2026, 11, 20, 5, 0, tzinfo=timezone.utc
+    )
+    assert queued_item["original_filename"] == "meeting.m4a"
+
+    old_item = items[4]
+    for field in (
+        "interaction_id", "customer_id", "customer_name", "customer_company",
+        "kind", "title", "occurred_at",
+    ):
+        assert old_item[field] is None
+
+    # Every job_id in the list opens with the existing detail API.
+    for item in items:
+        detail = client.get(f"{ANALYSES_PATH}/{item['job_id']}", headers=owner)
+        assert detail.status_code == 200
+        assert detail.json()["data"]["status"] == item["status"]
+    detail = client.get(f"{ANALYSES_PATH}/{succeeded['job_id']}", headers=owner)
+    assert detail.json()["data"]["result"] == ANALYSIS_DATA
+
+    # The other user sees only their own job, and cannot open the owner's.
+    other_data = client.get(ANALYSES_PATH, headers=other).json()["data"]
+    assert other_data["total"] == 1
+    assert other_data["items"][0]["job_id"] not in {item["job_id"] for item in items}
+    response = client.get(f"{ANALYSES_PATH}/{succeeded['job_id']}", headers=other)
+    assert response.status_code == 404
+
+
+def test_list_analyses_pages(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+) -> None:
+    headers = auth_header(client)
+    customer_id = create_customer(client, headers)
+    job_ids = []
+    for minute in range(5):
+        job_id = upload_analysis(client, headers, customer_id=str(customer_id)).json()["data"]["job_id"]
+        set_job(sessionmaker, job_id, create_at=BASE_TIME + timedelta(minutes=minute))
+        job_ids.append(job_id)
+    newest_first = list(reversed(job_ids))
+
+    seen = []
+    for page, expected_next in ((1, True), (2, True), (3, False)):
+        data = client.get(
+            ANALYSES_PATH, headers=headers, params={"page": page, "size": 2},
+        ).json()["data"]
+        assert data["page"] == page
+        assert data["size"] == 2
+        assert data["total"] == 5
+        assert data["has_next"] is expected_next
+        seen.extend(item["job_id"] for item in data["items"])
+    assert seen == newest_first
+
+    beyond = client.get(
+        ANALYSES_PATH, headers=headers, params={"page": 4, "size": 2},
+    ).json()["data"]
+    assert beyond["items"] == []
+    assert beyond["total"] == 5
+    assert beyond["has_next"] is False
+
+
+def test_list_analyses_filters_by_customer(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+) -> None:
+    headers = auth_header(client)
+    first = create_customer(client, headers)
+    second = create_customer(client, headers)
+    first_job = upload_analysis(client, headers, customer_id=str(first)).json()["data"]["job_id"]
+    second_job = upload_analysis(client, headers, customer_id=str(second)).json()["data"]["job_id"]
+    add_old_job(sessionmaker, "user@example.com", BASE_TIME)
+
+    data = client.get(
+        ANALYSES_PATH, headers=headers, params={"customer_id": first},
+    ).json()["data"]
+    assert data["total"] == 1
+    assert [item["job_id"] for item in data["items"]] == [first_job]
+    assert data["items"][0]["customer_id"] == first
+
+    data = client.get(
+        ANALYSES_PATH, headers=headers, params={"customer_id": second},
+    ).json()["data"]
+    # Jobs without an interaction belong to no customer.
+    assert [item["job_id"] for item in data["items"]] == [second_job]
+
+    assert client.get(ANALYSES_PATH, headers=headers).json()["data"]["total"] == 3
+
+
+def test_list_analyses_with_unknown_or_other_users_customer_returns_404(
+    client: TestClient,
+) -> None:
+    owner = auth_header(client)
+    customer_id = create_customer(client, owner)
+    upload_analysis(client, owner, customer_id=str(customer_id))
+    other = auth_header(client, "other@example.com")
+
+    for headers, target in ((other, customer_id), (owner, customer_id + 1)):
+        response = client.get(
+            ANALYSES_PATH, headers=headers, params={"customer_id": target},
+        )
+        assert response.status_code == 404
+        assert response.json()["code"] == "CUSTOMER_NOT_FOUND"
+        assert response.json()["data"] is None
+
+
+def test_list_analyses_empty(client: TestClient) -> None:
+    data = client.get(ANALYSES_PATH, headers=auth_header(client)).json()["data"]
+
+    assert data == {"items": [], "page": 1, "size": 20, "total": 0, "has_next": False}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"page": 0},
+        {"page": "abc"},
+        {"page": 10_001},
+        {"size": 0},
+        {"size": 101},
+        {"customer_id": 0},
+        {"customer_id": "abc"},
+        {"customer_id": 2**31},
+    ],
+)
+def test_list_analyses_rejects_invalid_query(
+    client: TestClient,
+    params: dict[str, object],
+) -> None:
+    response = client.get(ANALYSES_PATH, headers=auth_header(client), params=params)
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "INVALID_REQUEST"
+
+
+def test_list_analyses_requires_authentication(client: TestClient) -> None:
+    response = client.get(ANALYSES_PATH)
+
+    assert response.status_code == 401
