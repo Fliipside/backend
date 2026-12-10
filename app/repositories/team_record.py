@@ -73,3 +73,11 @@ async def withdraw_record(session: AsyncSession, owner_id: UUID, record_id: str)
             TeamRecord.owner_user_id == owner_id, TeamRecord.record_id == record_id,
         ),
     )
+
+
+async def list_shared_record_ids(session: AsyncSession, viewer_id: UUID):
+    """(owner_id, record_id) of teammates' records the viewer may see, all pages."""
+    statement = _visible_records(viewer_id).with_only_columns(
+        TeamRecord.owner_user_id.label("owner_id"), TeamRecord.record_id,
+    ).where(TeamRecord.owner_user_id != viewer_id)
+    return (await session.execute(statement)).mappings().all()
