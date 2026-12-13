@@ -81,7 +81,7 @@ class MemoryIngestJob(Base):
 class MemoryConversation(Base):
     __tablename__ = "memory_conversations"
 
-    # The source job provides voice_job_id (the AI conversation id) and interaction_id.
+    # The source job provides voice_job_id and interaction_id (the AI conversation id).
     job_id: Mapped[UUID] = mapped_column(
         ForeignKey("memory_ingest_jobs.id", ondelete="CASCADE"), primary_key=True,
     )
@@ -123,4 +123,27 @@ class MemoryChunk(Base):
     utterance_ids: Mapped[list[str]] = mapped_column(json_column, nullable=False)
     vector: Mapped[list[float]] = mapped_column(
         Vector(MEMORY_VECTOR_DIMENSIONS).with_variant(JSON(), "sqlite"), nullable=False,
+    )
+
+
+class CustomerMemory(Base):
+    """AI MemoryState (conversations, people, facts) for one owner and company.
+
+    The calendar, next-action and relationship-graph APIs read this table.
+    """
+
+    __tablename__ = "customer_memories"
+
+    owner_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    company_name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    state: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    update_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )

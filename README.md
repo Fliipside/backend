@@ -34,8 +34,11 @@ app/
        → Redis 큐에 job_id 등록 → 202 (job_id, interaction_id)
 워커 → 큐에서 job_id를 꺼냄(processing) → 녹음 다운로드 → ai POST voice/analyze 호출
        → 성공: succeeded + result 저장, 대화 기억 처리 큐에 등록 / 실패: failed + error_code / 일시 오류: 지연 후 재시도
+앱 → GET /api/v1/voice/analyses?page=1&size=20&customer_id=  (본인 분석 이력 목록, 최신순)
 앱 → GET /api/v1/voice/analyses/{job_id}  (본인 작업만 조회)
 ```
+
+- **분석 이력 목록**(`GET /api/v1/voice/analyses`): 로그인 사용자 본인의 작업만 작업 등록 시각(`create_at`) 최신순으로 돌려줍니다. 같은 시각이면 `job_id` 역순입니다. 쿼리는 `page`(1부터, 최대 10000, 기본 1), `size`(1~100, 기본 20), `customer_id`(선택)입니다. 응답은 `items`, `page`, `size`, `total`, `has_next`입니다. 각 항목에는 `job_id`와 대화 정보(`interaction_id`, `customer_id`, `customer_name`, `customer_company`, `kind`, `title`, `occurred_at`), 처리 상태(`status`, `error_code`, `error_message`, `finished_at`)가 들어가며, 대화록(`result`)은 넣지 않으므로 `job_id`로 상세 조회 API를 부릅니다. 처리 중·실패 작업도 목록에 나옵니다. 대화 정보가 없는 예전 작업은 대화 정보가 모두 `null`이고, `customer_id`로 거르면 나오지 않습니다. 본인 고객이 아닌 `customer_id`는 없는 고객과 같이 `404 CUSTOMER_NOT_FOUND`입니다.
 
 - **작업 상태와 결과**는 PostgreSQL `voice_analysis_jobs` 테이블이 원본입니다. Redis에는 job_id만 들어갑니다.
 - **대화(`interactions`)**: 녹음 1건은 고객 1명과의 대화 1건입니다. `voice_analysis_jobs`는 처리 상태만 담고, 어떤 고객과의 어떤 대화인지는 `interactions` 테이블(`id` UUID, `customer_id`, `owner_user_id`, `kind`, `title`, `occurred_at`)에 둡니다. 작업은 `voice_analysis_jobs.interaction_id`로 대화를 가리킵니다. 이 테이블이 생기기 전에 만든 작업은 `interaction_id`가 `NULL`이고, 조회 응답의 `interaction_id`, `customer_id`, `kind`, `title`, `occurred_at`도 `null`입니다.
@@ -70,12 +73,13 @@ python -m app.workers.voice_analysis
 
 ## 대화 기억 처리 큐 (memory ingest)
 
-음성 워커는 분석 결과와 `memory_ingest_jobs`의 대기 행을 같은 트랜잭션에 저장한 뒤 Redis에 작업 UUID를 넣습니다. 기억 워커는 성공한 음성 분석의 대화록과 대화 메타데이터를 읽고, 음성 작업 UUID와 발화 순번으로 근거 ID를 만듭니다.
+음성 워커는 분석 결과와 `memory_ingest_jobs`의 대기 행을 같은 트랜잭션에 저장한 뒤 Redis에 작업 UUID를 넣습니다. 기억 워커는 성공한 음성 분석의 대화록과 대화 메타데이터를 읽고, 대화 UUID(`interactions.id`)와 발화 순번으로 근거 ID를 만듭니다.
 
 `AI_SERVICE_URL`은 음성 워커와 같은 AI API 기본 주소를 사용합니다(예: `http://ai:8000/api/v1/`). 기억 워커는 `memory/chunks`로 발화 청크와 벡터를 받고, `memory/extract`로 이번 대화에서 추가되거나 변경된 사람과 정보를 받습니다. AI 서비스의 추출 제공자와 1024차원 임베딩 모델이 준비되어 있어야 합니다.
 
 - 기억의 범위는 `interactions.customer_id`입니다. 이름이 같은 회사라도 다른 고객 레코드의 기억은 섞이지 않습니다. 같은 고객의 대기 작업은 대화 시각 순으로 처리하며, 먼저 처리한 사람과 정보, 대화 목록을 다음 추출 요청에 전달합니다.
 - `memory_conversations`에 작업별 추출·임베딩 모델을 기록합니다. `memory_people`과 `memory_facts`에는 AI가 준 ID로 사람과 정보를 추가하거나 갱신합니다. `memory_chunks`에는 원문, 임베딩 입력문, 시간 범위, 발화 ID, `vector(1024)`를 저장합니다. 작업 행의 `interaction_id`로 원래 대화를 찾을 수 있습니다.
+- 같은 트랜잭션에서 추출 결과를 `customer_memories`(사용자+고객사별 기억)에도 ID 기준으로 합칩니다. 캘린더, 다음 행동, 관계도 API가 이 표를 읽습니다.
 - 저장과 `succeeded` 상태 변경은 한 트랜잭션이며, 커밋 이후 Redis에서 작업을 제거합니다. 중복으로 도착한 완료 작업은 건너뜁니다. PostgreSQL 세션 잠금으로 한 소비자만 처리합니다.
 - Redis 큐 `flipside:memory-ingest`의 `pending`, `processing`, `delayed`에는 작업 UUID만 들어갑니다. 워커는 시작 및 실행 중에 끊긴 처리와 Redis에서 누락된 대기 행을 복구합니다. 실행 중 중단된 작업은 같은 시도 번호로 다시 실행합니다.
 - AI 연결 실패, 타임아웃, 429, 5xx는 최대 `MEMORY_INGEST_MAX_ATTEMPTS`회(기본 3회) 처리합니다. `Retry-After`가 있으면 우선 적용하고, 기본 간격은 `MEMORY_INGEST_RETRY_BASE_SECONDS × 2^(시도-1)`(기본 30초부터)입니다. 재시도 시각은 `retry_at`에도 저장합니다. 설정 누락이나 잘못된 대화록·응답은 `failed`와 오류 코드로 기록합니다.
@@ -470,6 +474,7 @@ uvicorn app.main:app --reload
 | `POST /api/v1/emotion/infer`      | 외부 AI 서비스로 감정 분석 요청       |
 | `POST /api/v1/voice/enroll`       | 목소리 등록 (multipart `file`, 인증 필요) |
 | `POST /api/v1/voice/analyses`     | 음성 분석 작업 등록, 202 (multipart `file`, `customer_id` 필수, `kind`·`title`·`occurred_at` 선택, 인증 필요) |
+| `GET /api/v1/voice/analyses`     | 본인 음성 분석 이력 목록, 최신순 (`page`, `size`, `customer_id` 선택, 인증 필요) |
 | `GET /api/v1/voice/analyses/{job_id}` | 음성 분석 상태·결과와 대화 정보 조회 (본인 작업만) |
 | `POST /api/v1/images`             | 이미지 업로드, 201 (multipart `file`, 인증 필요) |
 | `GET /api/v1/images/{image_id}`   | 이미지 정보와 서명 URL 조회 (본인 것만) |
@@ -485,6 +490,9 @@ uvicorn app.main:app --reload
 | `POST /api/v1/customers/import`   | 고객 여러 명 가져오기 (최대 1,000명, 건너뛴 줄과 이유 응답) |
 | `GET /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 목록 (본인 것만) |
 | `POST /api/v1/customers/{customer_id}/deals` | 수주·실패 이력 추가, 201 (본인 것만) |
+| `GET /api/v1/calendar?from=&to=` | 기간(한국 날짜, 최대 366일) 안의 대화(`interaction`)와 약속 마감일(`promise_due`). 내 것 + 팀원이 공유한 대화분 (`owned_by_me`로 구분) |
+| `GET /api/v1/next-actions`        | 내가 할 일로 남은 약속(담당 `me`, 미완료). 기한이 오늘(한국 날짜)보다 이전이면 `overdue: true`. 본인 것만 |
+| `GET /api/v1/customers/relationship-graph?company=` | 고객사 관계도(ai `memory/graph` 결과 그대로). 내 기억 우선, 없으면 팀원이 공유한 대화분만. 볼 수 있는 기억이 없으면 `404 MEMORY_NOT_FOUND` |
 | `POST /api/v1/relationship/infer` | 미구현 (501)                          |
 
 인증이 필요한 API는 `app/api/deps.py`의 `get_current_user` 의존성을 사용합니다.
@@ -498,13 +506,19 @@ docker run --rm -p 8000:8000 flipside-backend
 
 운영 환경에서는 연결 설정을 환경 변수나 비밀 관리 서비스로 주입합니다.
 
-워커는 같은 이미지를 command만 바꿔 별도 컨테이너로 실행합니다. 서버의 compose 파일에 `backend-worker` 서비스가 있어야 CI 배포가 성공합니다.
+워커는 같은 이미지를 command만 바꿔 별도 컨테이너로 실행합니다. 서버의 compose 파일에 `backend-worker`, `memory-worker` 서비스가 있어야 CI 배포가 성공합니다. `memory-worker`는 1개만 띄웁니다. 더 띄워도 DB 잠금을 얻은 하나만 처리합니다.
 
 ```yaml
   backend-worker:
     image: yjs0120/spring-boot-app:flipside-backend
     container_name: flipside-backend-worker
     command: ["python", "-m", "app.workers.voice_analysis"]
+    restart: unless-stopped
+
+  memory-worker:
+    image: yjs0120/spring-boot-app:flipside-backend
+    container_name: flipside-memory-worker
+    command: ["python", "-m", "app.workers.memory_ingest"]
     restart: unless-stopped
 ```
 

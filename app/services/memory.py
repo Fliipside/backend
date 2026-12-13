@@ -1,7 +1,7 @@
 from app.clients.ai import AIServiceClient
 from app.core.config import Settings
 from app.core.errors import AIServiceBadResponseError
-from app.schemas.memory import ChunksResult, Conversation, ExtractionResult
+from app.schemas.memory import ChunksResult, Conversation, ConversationRef, ExtractionResult
 from app.services.voice import unwrap_ai_data
 
 
@@ -34,10 +34,8 @@ async def extract_memory(
                 or not any(chunk.vector)):
             raise AIServiceBadResponseError
 
-    extraction = ExtractionResult.model_validate(unwrap_ai_data(await ai.post_json(
-        "memory/extract",
-        {"company": company, "conversation": body, "memory": memory},
-        timeout=settings.ai_extract_timeout_seconds,
+    extraction = ExtractionResult.model_validate(unwrap_ai_data(await ai.extract_memory(
+        company, body, memory, timeout=settings.ai_extract_timeout_seconds,
     )))
 
     known_people = {person["id"] for person in memory["people"]}
@@ -58,3 +56,22 @@ async def extract_memory(
             raise AIServiceBadResponseError
 
     return extraction, chunks
+
+
+def _upsert_by_id(items: list[dict], updates: list[dict]) -> list[dict]:
+    """Same id replaces the stored item in place; a new id is appended."""
+    merged = {item["id"]: item for item in items}
+    merged.update({item["id"]: item for item in updates})
+    return list(merged.values())
+
+
+def merge_memory(state: dict, conversation: Conversation, extraction: ExtractionResult) -> dict:
+    """Apply one extraction to the company-wide state read by the memory view APIs."""
+    ref = conversation.model_dump(mode="json", include=set(ConversationRef.model_fields))
+    result = extraction.model_dump(mode="json")
+    return {
+        **state,
+        "conversations": _upsert_by_id(state.get("conversations", []), [ref]),
+        "people": _upsert_by_id(state.get("people", []), result["people"]),
+        "facts": _upsert_by_id(state.get("facts", []), result["facts"]),
+    }

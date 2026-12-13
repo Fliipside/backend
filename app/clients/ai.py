@@ -11,6 +11,8 @@ from app.core.errors import (
 
 
 FileField = tuple[str, BinaryIO, str | None]
+AI_MEMORY_EXTRACT_PATH = "memory/extract"
+AI_MEMORY_GRAPH_PATH = "memory/graph"
 
 
 class AIServiceClient:
@@ -28,6 +30,27 @@ class AIServiceClient:
         if timeout is not None:
             kwargs["timeout"] = timeout
         return await self._request("POST", path, **kwargs)
+
+    async def extract_memory(
+            self,
+            company: str,
+            conversation: dict[str, Any],
+            state: dict[str, Any],
+            timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """ai POST memory/extract. Returns the raw ApiResponse; unwrap with unwrap_ai_data."""
+        return await self.post_json(
+            AI_MEMORY_EXTRACT_PATH,
+            {"company": company, "conversation": conversation, "memory": state},
+            timeout=timeout,
+        )
+
+    async def build_memory_graph(self, state: dict[str, Any], company: str) -> dict[str, Any]:
+        """ai POST memory/graph. Returns the raw ApiResponse; unwrap with unwrap_ai_data."""
+        return await self.post_json(
+            AI_MEMORY_GRAPH_PATH,
+            {"company": company, "memory": state},
+        )
 
     async def post_file(
             self,

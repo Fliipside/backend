@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.interaction import Interaction
 from app.models.memory import (
+    CustomerMemory,
     MemoryChunk,
     MemoryConversation,
     MemoryFact,
@@ -102,18 +103,18 @@ async def oldest_unfinished_job_id(session: AsyncSession, customer_id: int) -> U
 
 async def load_memory(session: AsyncSession, customer_id: int) -> dict:
     stored = (
-        select(MemoryConversation.job_id, MemoryIngestJob.voice_job_id, Interaction)
+        select(MemoryConversation.job_id, Interaction)
         .join(MemoryIngestJob, MemoryIngestJob.id == MemoryConversation.job_id)
         .join(Interaction, Interaction.id == MemoryIngestJob.interaction_id)
         .where(Interaction.customer_id == customer_id)
-        .order_by(Interaction.occurred_at, MemoryIngestJob.voice_job_id)
+        .order_by(Interaction.occurred_at, Interaction.id)
     )
     conversations = [
         ConversationRef(
-            id=str(voice_job_id), kind=interaction.kind,
+            id=str(interaction.id), kind=interaction.kind,
             occurred_at=interaction.occurred_at, title=interaction.title,
         ).model_dump(mode="json")
-        for _, voice_job_id, interaction in await session.execute(stored)
+        for _, interaction in await session.execute(stored)
     ]
     customer_jobs = stored.with_only_columns(MemoryConversation.job_id).order_by(None)
     people = await session.scalars(
@@ -148,3 +149,42 @@ async def save_memory(
         MemoryChunk(job_id=job_id, position=position, **chunk.model_dump())
         for position, chunk in enumerate(chunks.chunks)
     ])
+
+
+EMPTY_MEMORY_STATE = {"conversations": [], "people": [], "facts": []}
+
+
+async def get_customer_memory(
+        session: AsyncSession,
+        owner_user_id: UUID,
+        company_name: str,
+) -> CustomerMemory | None:
+    return await session.get(CustomerMemory, (owner_user_id, company_name))
+
+
+async def list_customer_memories(
+        session: AsyncSession,
+        owner_user_ids: list[UUID],
+) -> list[CustomerMemory]:
+    result = await session.execute(
+        select(CustomerMemory).where(CustomerMemory.owner_user_id.in_(owner_user_ids))
+    )
+    return list(result.scalars())
+
+
+async def save_customer_memory(
+        session: AsyncSession,
+        *,
+        owner_user_id: UUID,
+        company_name: str,
+        state: dict,
+) -> CustomerMemory:
+    """Insert or replace the whole state for (owner, company)."""
+    memory = await get_customer_memory(session, owner_user_id, company_name)
+    if memory is None:
+        memory = CustomerMemory(owner_user_id=owner_user_id, company_name=company_name, state=state)
+        session.add(memory)
+    else:
+        memory.state = state
+    await session.flush()
+    return memory

@@ -33,7 +33,7 @@ from app.models.voice import VoiceAnalysisJob, VoiceAnalysisStatus
 from app.repositories import memory as repository
 from app.schemas.memory import Conversation, MemoryUtterance
 from app.schemas.voice import VoiceAnalysisResult
-from app.services.memory import extract_memory
+from app.services.memory import extract_memory, merge_memory
 
 
 logger = logging.getLogger(__name__)
@@ -53,10 +53,11 @@ def build_conversation(voice: VoiceAnalysisJob, interaction: Interaction) -> Con
         raise InvalidTranscript
     result = VoiceAnalysisResult.model_validate(voice.result)
     return Conversation(
-        id=str(voice.id), title=interaction.title, kind=interaction.kind,
+        # Same id as interactions.id: team sharing and the memory view APIs match on it.
+        id=str(interaction.id), title=interaction.title, kind=interaction.kind,
         occurred_at=interaction.occurred_at,
         utterances=[
-            MemoryUtterance(id=f"{voice.id}-{position:04d}", **utterance.model_dump())
+            MemoryUtterance(id=f"{interaction.id}-{position:04d}", **utterance.model_dump())
             for position, utterance in enumerate(result.utterances, start=1)
             if utterance.text.strip()
         ],
@@ -168,6 +169,7 @@ class MemoryIngestWorker:
                 return None
 
             company = customer.company_name
+            owner_user_id = customer.owner_user_id
             memory = await repository.load_memory(session, customer.id)
 
         # The worker's PostgreSQL session still holds the advisory lock. No
@@ -182,6 +184,13 @@ class MemoryIngestWorker:
             if job is None:
                 return None
             await repository.save_memory(session, job_id, extraction, chunks)
+            stored = await repository.get_customer_memory(session, owner_user_id, company)
+            await repository.save_customer_memory(
+                session, owner_user_id=owner_user_id, company_name=company,
+                state=merge_memory(
+                    stored.state if stored else repository.EMPTY_MEMORY_STATE, conversation, extraction,
+                ),
+            )
             job.status = MemoryIngestStatus.SUCCEEDED
             job.finished_at = datetime.now(UTC)
         logger.info("Memory ingest job %s succeeded", job_id)
