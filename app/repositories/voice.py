@@ -1,8 +1,10 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.customer import Customer
 from app.models.interaction import Interaction
 from app.models.voice import VoiceAnalysisJob, VoiceAnalysisStatus, Voiceprint
 
@@ -80,6 +82,62 @@ async def get_user_voice_analysis_job(
     )
     row = result.one_or_none()
     return None if row is None else (row[0], row[1])
+
+
+async def list_user_voice_analysis_jobs(
+        session: AsyncSession,
+        *,
+        user_id: UUID,
+        customer_id: int | None,
+        offset: int,
+        limit: int,
+) -> tuple[list[RowMapping], int]:
+    """Return one page of the user's jobs, newest first, and the total count.
+
+    Jobs without an interaction are listed only when no customer is given.
+    The result column is not read, so a page stays small.
+    """
+    conditions = [VoiceAnalysisJob.user_id == user_id]
+    if customer_id is not None:
+        conditions.append(Interaction.customer_id == customer_id)
+
+    total = (
+        await session.execute(
+            select(func.count())
+            .select_from(VoiceAnalysisJob)
+            .outerjoin(Interaction, Interaction.id == VoiceAnalysisJob.interaction_id)
+            .where(*conditions)
+        )
+    ).scalar_one()
+
+    statement = (
+        select(
+            VoiceAnalysisJob.id.label("job_id"),
+            VoiceAnalysisJob.status,
+            VoiceAnalysisJob.original_filename,
+            VoiceAnalysisJob.error_code,
+            VoiceAnalysisJob.error_message,
+            VoiceAnalysisJob.create_at,
+            VoiceAnalysisJob.finished_at,
+            Interaction.id.label("interaction_id"),
+            Interaction.customer_id,
+            Interaction.kind,
+            Interaction.title,
+            Interaction.occurred_at,
+            Customer.name.label("customer_name"),
+            Customer.company_name.label("customer_company"),
+        )
+        .select_from(VoiceAnalysisJob)
+        .outerjoin(Interaction, Interaction.id == VoiceAnalysisJob.interaction_id)
+        .outerjoin(Customer, Customer.id == Interaction.customer_id)
+        .where(*conditions)
+        # id breaks ties so pages do not repeat or skip rows.
+        .order_by(VoiceAnalysisJob.create_at.desc(), VoiceAnalysisJob.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    rows = (await session.execute(statement)).mappings().all()
+    return list(rows), total
 
 
 async def list_unfinished_job_ids(session: AsyncSession) -> list[UUID]:

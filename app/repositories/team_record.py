@@ -86,3 +86,11 @@ async def assign_legacy_records_to_company(
             TeamRecord.company_id.is_(None),
         ).values(company_id=company_id),
     )
+
+    
+async def list_shared_record_ids(session: AsyncSession, viewer_id: UUID):
+    """(owner_id, record_id) of teammates' records the viewer may see, all pages."""
+    statement = _visible_records(viewer_id).with_only_columns(
+        TeamRecord.owner_user_id.label("owner_id"), TeamRecord.record_id,
+    ).where(TeamRecord.owner_user_id != viewer_id)
+    return (await session.execute(statement)).mappings().all()

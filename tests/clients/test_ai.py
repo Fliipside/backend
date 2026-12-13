@@ -353,3 +353,30 @@ def test_upstream_error_keeps_ai_error_code_and_retry_after() -> None:
         assert exc_info.value.retry_after_seconds == 42.0
 
     asyncio.run(run_test())
+
+
+def test_memory_methods_send_contract_bodies() -> None:
+    seen: list[tuple[str, dict, float]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, json.loads(request.content), request.extensions["timeout"]["read"]))
+        return httpx.Response(200, json={"success": True, "data": {}})
+
+    async def run_test() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://ai-service.test",
+            transport=httpx.MockTransport(handler),
+            timeout=30,
+        ) as http_client:
+            client = AIServiceClient(http_client)
+            state = {"conversations": [], "people": [], "facts": []}
+            await client.extract_memory("노바테크", {"id": "c1"}, state, timeout=540)
+            await client.build_memory_graph(state, "노바테크")
+
+    asyncio.run(run_test())
+    assert seen == [
+        ("/memory/extract", {"company": "노바테크", "conversation": {"id": "c1"},
+                             "memory": {"conversations": [], "people": [], "facts": []}}, 540.0),
+        ("/memory/graph", {"company": "노바테크",
+                           "memory": {"conversations": [], "people": [], "facts": []}}, 30.0),
+    ]
