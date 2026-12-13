@@ -12,6 +12,12 @@ async def lock_member(session: AsyncSession, user_id: UUID) -> User | None:
     return await session.scalar(statement.execution_options(populate_existing=True))
 
 
+async def lock_members(session: AsyncSession, *user_ids: UUID) -> dict[UUID, User]:
+    statement = select(User).where(User.id.in_(user_ids)).order_by(User.id).with_for_update()
+    users = await session.scalars(statement.execution_options(populate_existing=True))
+    return {user.id: user for user in users}
+
+
 async def list_company_members(
     session: AsyncSession, actor_id: UUID, limit: int, cursor: UUID | None,
 ) -> list[User]:

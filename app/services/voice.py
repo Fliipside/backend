@@ -39,7 +39,9 @@ from app.repositories import voice as voice_repository
 from app.schemas.voice import (
     AIVoiceprint,
     VoiceAnalysisCreateResponse,
+    VoiceAnalysisListResponse,
     VoiceAnalysisResponse,
+    VoiceAnalysisSummary,
     VoiceEnrollResponse,
 )
 from app.services.upload import measure_upload
@@ -208,6 +210,40 @@ async def get_voice_analysis(
         raise VoiceAnalysisNotFoundError
     job, interaction = found
     return to_voice_analysis_response(job, interaction)
+
+
+async def list_voice_analyses(
+        user: User,
+        session: AsyncSession,
+        *,
+        page: int,
+        size: int,
+        customer_id: int | None = None,
+) -> VoiceAnalysisListResponse:
+    if customer_id is not None:
+        # A customer owned by someone else is reported the same way as a missing one.
+        customer = await customer_repository.get_user_customer(
+            session,
+            customer_id=customer_id,
+            owner_user_id=user.id,
+        )
+        if customer is None:
+            raise CustomerNotFoundError
+
+    rows, total = await voice_repository.list_user_voice_analysis_jobs(
+        session,
+        user_id=user.id,
+        customer_id=customer_id,
+        offset=(page - 1) * size,
+        limit=size,
+    )
+    return VoiceAnalysisListResponse(
+        items=[VoiceAnalysisSummary.model_validate(dict(row)) for row in rows],
+        page=page,
+        size=size,
+        total=total,
+        has_next=page * size < total,
+    )
 
 
 def to_voice_analysis_response(

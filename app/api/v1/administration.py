@@ -15,6 +15,7 @@ from app.schemas.administration import (
     CompanyMembers,
     CompanyMembershipUpdate,
     CompanyResponse,
+    TeamMembershipUpdate,
 )
 from app.schemas.response import ApiResponse
 from app.services import administration
@@ -71,3 +72,24 @@ async def get_company_members(
         items=[CompanyMember.model_validate(member) for member in members[:limit]],
         next_cursor=members[limit - 1].id if len(members) > limit else None,
     ))
+
+
+@platform_router.put("/companies/{company_id}/members/{user_id}/team")
+async def update_platform_member_team(
+    company_id: UUID, user_id: UUID, request: TeamMembershipUpdate,
+    actor: PlatformAdmin, session: Session,
+) -> ApiResponse[CompanyMember]:
+    member = await administration.update_team_membership(
+        session, actor.id, company_id, user_id, request.team_id, platform_scope=True,
+    )
+    return ApiResponse[CompanyMember].ok(data=member)
+
+
+@company_router.put("/members/{user_id}/team")
+async def update_company_member_team(
+    user_id: UUID, request: TeamMembershipUpdate, actor: CompanyAdmin, session: Session,
+) -> ApiResponse[CompanyMember]:
+    member = await administration.update_team_membership(
+        session, actor.id, actor.company_id, user_id, request.team_id, platform_scope=False,
+    )
+    return ApiResponse[CompanyMember].ok(data=member)
