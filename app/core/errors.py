@@ -176,6 +176,24 @@ class MeetingNotFoundError(AppError):
                 message="초대코드가 올바르지 않거나 만료되었습니다.",
             )
 
+class ScheduledMeetingNotFoundError(AppError):
+
+    def __init__(self) -> None:
+        super().__init__(
+                status_code=404,
+                code="SCHEDULED_MEETING_NOT_FOUND",
+                message="미팅을 찾을 수 없습니다.",
+            )
+
+class MeetingAlreadyEndedError(AppError):
+
+    def __init__(self) -> None:
+        super().__init__(
+                status_code=409,
+                code="MEETING_ALREADY_ENDED",
+                message="이미 종료된 미팅입니다.",
+            )
+
 class ServiceNotConfiguredError(AppError):
 
     def __init__(self, service: str) -> None:
