@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.clients.ai import AIServiceClient
+from app.clients.ai import AIServiceClient, unwrap_ai_data
 from app.clients.job_queue import RedisJobQueue
 from app.clients.storage import ObjectStorage, S3ObjectStorage
 from app.core.config import Settings, get_settings
@@ -36,11 +36,7 @@ from app.models.voice import VoiceAnalysisStatus
 from app.repositories import memory as memory_repository
 from app.repositories import voice as voice_repository
 from app.schemas.voice import VoiceAnalysisResult
-from app.services.voice import (
-    AI_ANALYZE_PATH,
-    VOICE_ANALYSIS_QUEUE,
-    unwrap_ai_data,
-)
+from app.services.voice import AI_ANALYZE_PATH, VOICE_ANALYSIS_QUEUE
 
 
 logger = logging.getLogger(__name__)

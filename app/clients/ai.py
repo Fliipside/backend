@@ -130,3 +130,10 @@ def _retry_after(response: httpx.Response) -> float | None:
     except ValueError:
         return None
     return seconds if seconds >= 0 else None
+
+
+def unwrap_ai_data(payload: dict[str, object]) -> object:
+    """Return data from the ai ApiResponse(success, code, message, data)."""
+    if payload.get("success") is not True or "data" not in payload:
+        raise AIServiceBadResponseError
+    return payload["data"]

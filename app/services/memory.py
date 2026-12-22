@@ -1,8 +1,7 @@
-from app.clients.ai import AIServiceClient
+from app.clients.ai import AIServiceClient, unwrap_ai_data
 from app.core.config import Settings
 from app.core.errors import AIServiceBadResponseError
 from app.schemas.memory import ChunksResult, Conversation, ConversationRef, ExtractionResult
-from app.services.voice import unwrap_ai_data
 
 
 async def extract_memory(
