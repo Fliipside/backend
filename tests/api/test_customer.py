@@ -1,21 +1,14 @@
 import asyncio
-from collections.abc import Iterator
-from pathlib import Path
 from uuid import UUID, uuid4
 
-import fakeredis
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.core.config import Settings
-from app.db.base import Base
-from app.main import create_app
 from app.models.customer import Customer
 from app.models.user import User
-from tests.conftest import mark_email_verified
+from tests.conftest import auth_header
 
 
 CUSTOMER = {
@@ -25,57 +18,6 @@ CUSTOMER = {
     "department": "사업개발팀",
     "title": "부장",
 }
-
-
-@pytest.fixture
-def sessionmaker(tmp_path: Path) -> async_sessionmaker:
-    path = tmp_path / "customer.db"
-    engine = create_engine(f"sqlite:///{path}")
-    Base.metadata.create_all(engine)
-    engine.dispose()
-    return async_sessionmaker(
-        create_async_engine(f"sqlite+aiosqlite:///{path}", poolclass=NullPool),
-        expire_on_commit=False,
-    )
-
-
-@pytest.fixture
-def client(sessionmaker: async_sessionmaker) -> Iterator[TestClient]:
-    settings = Settings(
-        postgres_host="",
-        postgres_db="",
-        postgres_user="",
-        postgres_password="",
-        redis_url="",
-        ai_service_url="",
-        jwt_secret_key="test-secret-key-with-enough-length-1234",
-    )
-    app = create_app(settings)
-
-    with TestClient(app) as test_client:
-        app.state.db_sessionmaker = sessionmaker
-        app.state.redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-        yield test_client
-
-
-def auth_header(client: TestClient, email: str = "user@example.com") -> dict[str, str]:
-    mark_email_verified(client, email)
-    client.post(
-        "/api/v1/auth/signup",
-        json={
-            "email": email,
-            "password": "password1234",
-            "nickname": "tester",
-            "name": "홍길동",
-            "phone": "010-1234-5678",
-            "company": "Flipside",
-        },
-    )
-    response = client.post(
-        "/api/v1/auth/login",
-        json={"email": email, "password": "password1234"},
-    )
-    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
 
 
 def create(client: TestClient, headers: dict[str, str], **overrides):

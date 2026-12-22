@@ -25,7 +25,7 @@ from tests.conftest import (
     FakeAIClient,
     FakeObjectStorage,
     ai_ok,
-    mark_email_verified,
+    auth_header,
 )
 
 
@@ -86,26 +86,6 @@ def client(
         app.state.object_storage = fake_storage
         app.state.ai_client = ai_client
         yield test_client
-
-
-def auth_header(client: TestClient, email: str = "user@example.com") -> dict[str, str]:
-    mark_email_verified(client, email)
-    client.post(
-        "/api/v1/auth/signup",
-        json={
-            "email": email,
-            "password": "password1234",
-            "nickname": "tester",
-            "name": "홍길동",
-            "phone": "010-1234-5678",
-            "company": "Flipside",
-        },
-    )
-    response = client.post(
-        "/api/v1/auth/login",
-        json={"email": email, "password": "password1234"},
-    )
-    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
 
 
 ANALYSES_PATH = "/api/v1/voice/analyses"

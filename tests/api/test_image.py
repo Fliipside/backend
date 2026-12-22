@@ -1,40 +1,25 @@
 import asyncio
 from collections.abc import Iterator
-from pathlib import Path
 from uuid import uuid4
 
 import fakeredis
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.body_limit import MULTIPART_OVERHEAD_BYTES
 from app.core.config import Settings
 from app.core.errors import ObjectStorageError
-from app.db.base import Base
 from app.main import create_app
 from app.models.image import Image
 from app.services.image import detect_image_type
-from tests.conftest import FakeObjectStorage, mark_email_verified
+from tests.conftest import FakeObjectStorage, auth_header
 
 
 JPEG = b"\xff\xd8\xff\xe0" + b"jpeg-body"
 PNG = b"\x89PNG\r\n\x1a\n" + b"png-body"
 WEBP = b"RIFF\x10\x00\x00\x00WEBP" + b"webp-body"
-
-
-@pytest.fixture
-def sessionmaker(tmp_path: Path) -> async_sessionmaker:
-    path = tmp_path / "image.db"
-    engine = create_engine(f"sqlite:///{path}")
-    Base.metadata.create_all(engine)
-    engine.dispose()
-    return async_sessionmaker(
-        create_async_engine(f"sqlite+aiosqlite:///{path}", poolclass=NullPool),
-        expire_on_commit=False,
-    )
 
 
 @pytest.fixture
@@ -60,26 +45,6 @@ def client(
         app.state.redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
         app.state.object_storage = fake_storage
         yield test_client
-
-
-def auth_header(client: TestClient, email: str = "user@example.com") -> dict[str, str]:
-    mark_email_verified(client, email)
-    client.post(
-        "/api/v1/auth/signup",
-        json={
-            "email": email,
-            "password": "password1234",
-            "nickname": "tester",
-            "name": "홍길동",
-            "phone": "010-1234-5678",
-            "company": "Flipside",
-        },
-    )
-    response = client.post(
-        "/api/v1/auth/login",
-        json={"email": email, "password": "password1234"},
-    )
-    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
 
 
 def upload(
