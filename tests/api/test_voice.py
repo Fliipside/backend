@@ -8,7 +8,7 @@ import fakeredis
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings
@@ -376,6 +376,27 @@ def test_create_analysis_storage_failure_creates_no_rows(
 
     assert response.status_code == 503
     assert response.json()["code"] == "STORAGE_UNAVAILABLE"
+    assert run(fetch_all(sessionmaker, VoiceAnalysisJob)) == []
+    assert run(fetch_all(sessionmaker, Interaction)) == []
+
+
+def test_create_analysis_removes_recording_when_commit_fails(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+    fake_storage: FakeObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail(*_args, **_kwargs) -> None:
+        raise RuntimeError("db down")
+
+    headers = auth_header(client)
+    customer_id = create_customer(client, headers)
+    monkeypatch.setattr(AsyncSession, "commit", fail)
+
+    with pytest.raises(RuntimeError):
+        upload_analysis(client, headers, customer_id=str(customer_id))
+
+    assert fake_storage.objects == {}
     assert run(fetch_all(sessionmaker, VoiceAnalysisJob)) == []
     assert run(fetch_all(sessionmaker, Interaction)) == []
 
