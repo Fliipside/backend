@@ -69,8 +69,18 @@ def get_email_sender(request: Request) -> EmailSender:
     return sender
 
 
+# 라우터가 반복해서 선언하던 의존성
+SettingsDep = Annotated[Settings, Depends(get_settings_from_app)]
+RedisDep = Annotated[Redis, Depends(get_redis)]
+AIClientDep = Annotated[AIServiceClient, Depends(get_ai_client)]
+StorageDep = Annotated[ObjectStorage, Depends(get_object_storage)]
+SessionMakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_db_sessionmaker)]
+EmailSenderDep = Annotated[EmailSender, Depends(get_email_sender)]
+DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+
+
 def get_voice_analysis_queue(
-    redis: Annotated[Redis, Depends(get_redis)],
+    redis: RedisDep,
 ) -> RedisJobQueue:
     return RedisJobQueue(redis, VOICE_ANALYSIS_QUEUE)
 
@@ -80,8 +90,8 @@ async def get_current_user(
         HTTPAuthorizationCredentials | None,
         Depends(bearer_scheme),
     ],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: SettingsDep,
+    session: DbSession,
 ) -> User:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise AuthenticationError
@@ -95,13 +105,16 @@ async def get_current_user(
     return user
 
 
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
 async def get_optional_user(
     request: Request,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None,
         Depends(bearer_scheme),
     ],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    settings: SettingsDep,
 ) -> User | None:
     """Return the logged-in user, or None when no Authorization header is sent.
 

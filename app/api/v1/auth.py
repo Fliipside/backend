@@ -1,20 +1,14 @@
-from typing import Annotated
-
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
-from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from fastapi import APIRouter, BackgroundTasks, Request, status
 
 from app.api.deps import (
-    get_current_user,
-    get_db_sessionmaker,
-    get_email_sender,
-    get_redis,
-    get_settings_from_app,
+    CurrentUser,
+    DbSession,
+    EmailSenderDep,
+    RedisDep,
+    SessionMakerDep,
+    SettingsDep,
 )
-from app.clients.email import EmailSender
 from app.core.config import Settings
-from app.db.session import get_db_session
-from app.models.user import User
 from app.schemas.auth import (
     EmailCodeConfirmRequest,
     EmailCodeRequest,
@@ -52,14 +46,11 @@ def code_sent_response(settings: Settings) -> ApiResponse[EmailCodeSentResponse]
 async def request_email_verification(
     request: EmailCodeRequest,
     background_tasks: BackgroundTasks,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    sessionmaker: Annotated[
-        async_sessionmaker[AsyncSession],
-        Depends(get_db_sessionmaker),
-    ],
-    redis: Annotated[Redis, Depends(get_redis)],
-    sender: Annotated[EmailSender, Depends(get_email_sender)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    session: DbSession,
+    sessionmaker: SessionMakerDep,
+    redis: RedisDep,
+    sender: EmailSenderDep,
+    settings: SettingsDep,
 ) -> ApiResponse[EmailCodeSentResponse]:
     job = await auth_service.request_signup_code(session, redis, request, settings)
     background_tasks.add_task(email_code.deliver, sessionmaker, sender, job)
@@ -72,8 +63,8 @@ async def request_email_verification(
 )
 async def confirm_email_verification(
     request: EmailCodeConfirmRequest,
-    redis: Annotated[Redis, Depends(get_redis)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    redis: RedisDep,
+    settings: SettingsDep,
 ) -> ApiResponse[EmailVerifiedResponse]:
     email = await auth_service.confirm_signup_code(redis, request, settings)
     return ApiResponse[EmailVerifiedResponse].ok(
@@ -91,8 +82,8 @@ async def confirm_email_verification(
 )
 async def signup(
     request: SignupRequest,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    redis: Annotated[Redis, Depends(get_redis)],
+    session: DbSession,
+    redis: RedisDep,
 ) -> ApiResponse[UserResponse]:
     user = await auth_service.signup(session, redis, request)
     return ApiResponse[UserResponse].ok(data=UserResponse.model_validate(user))
@@ -101,8 +92,8 @@ async def signup(
 @router.post("/login", response_model=ApiResponse[TokenResponse])
 async def login(
     request: LoginRequest,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    session: DbSession,
+    settings: SettingsDep,
 ) -> ApiResponse[TokenResponse]:
     token = await auth_service.login(session, request, settings)
     return ApiResponse[TokenResponse].ok(data=token)
@@ -113,14 +104,11 @@ async def find_id(
     request: FindIdRequest,
     http_request: Request,
     background_tasks: BackgroundTasks,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    sessionmaker: Annotated[
-        async_sessionmaker[AsyncSession],
-        Depends(get_db_sessionmaker),
-    ],
-    redis: Annotated[Redis, Depends(get_redis)],
-    sender: Annotated[EmailSender, Depends(get_email_sender)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    session: DbSession,
+    sessionmaker: SessionMakerDep,
+    redis: RedisDep,
+    sender: EmailSenderDep,
+    settings: SettingsDep,
 ) -> ApiResponse[FindIdResponse]:
     client_ip = http_request.client.host if http_request.client else "unknown"
     emails, jobs = await auth_service.find_id(
@@ -138,14 +126,11 @@ async def find_id(
 async def request_password_reset(
     request: EmailCodeRequest,
     background_tasks: BackgroundTasks,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    sessionmaker: Annotated[
-        async_sessionmaker[AsyncSession],
-        Depends(get_db_sessionmaker),
-    ],
-    redis: Annotated[Redis, Depends(get_redis)],
-    sender: Annotated[EmailSender, Depends(get_email_sender)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    session: DbSession,
+    sessionmaker: SessionMakerDep,
+    redis: RedisDep,
+    sender: EmailSenderDep,
+    settings: SettingsDep,
 ) -> ApiResponse[EmailCodeSentResponse]:
     job = await auth_service.request_password_reset_code(
         session, redis, request, settings
@@ -158,9 +143,9 @@ async def request_password_reset(
 @router.post("/password-reset/confirm", response_model=ApiResponse[None])
 async def confirm_password_reset(
     request: PasswordResetConfirmRequest,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    redis: Annotated[Redis, Depends(get_redis)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    session: DbSession,
+    redis: RedisDep,
+    settings: SettingsDep,
 ) -> ApiResponse[None]:
     await auth_service.reset_password(session, redis, request, settings)
     return ApiResponse[None].ok()
@@ -168,6 +153,6 @@ async def confirm_password_reset(
 
 @router.get("/me", response_model=ApiResponse[UserResponse])
 async def me(
-    user: Annotated[User, Depends(get_current_user)],
+    user: CurrentUser,
 ) -> ApiResponse[UserResponse]:
     return ApiResponse[UserResponse].ok(data=UserResponse.model_validate(user))

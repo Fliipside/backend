@@ -2,17 +2,14 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
-    get_current_user,
+    CurrentUser,
+    DbSession,
+    RedisDep,
+    SettingsDep,
     get_optional_user,
-    get_redis,
-    get_settings_from_app,
 )
-from app.core.config import Settings
-from app.db.session import get_db_session
 from app.models.user import User
 from app.schemas.livekit import (
     LiveKitTokenRequest,
@@ -42,8 +39,8 @@ router = APIRouter()
 @router.post("/token", response_model=ApiResponse[LiveKitTokenResponse])
 async def issue_token(
     payload: LiveKitTokenRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    user: CurrentUser,
+    settings: SettingsDep,
 ) -> ApiResponse[LiveKitTokenResponse]:
     result = create_room_token(payload, user, settings)
     return ApiResponse[LiveKitTokenResponse].ok(
@@ -58,9 +55,9 @@ async def issue_token(
     response_model=ApiResponse[MeetingCreateResponse],
 )
 async def create_meeting_room(
-    user: Annotated[User, Depends(get_current_user)],
-    redis: Annotated[Redis, Depends(get_redis)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    user: CurrentUser,
+    redis: RedisDep,
+    settings: SettingsDep,
 ) -> ApiResponse[MeetingCreateResponse]:
     result = await create_meeting(redis, user, settings)
     return ApiResponse[MeetingCreateResponse].ok(
@@ -74,8 +71,8 @@ async def create_meeting_room(
 async def join_meeting_room(
     payload: MeetingJoinRequest,
     user: Annotated[User | None, Depends(get_optional_user)],
-    redis: Annotated[Redis, Depends(get_redis)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    redis: RedisDep,
+    settings: SettingsDep,
 ) -> ApiResponse[LiveKitTokenResponse]:
     result = await join_meeting(payload, user, redis, settings)
     return ApiResponse[LiveKitTokenResponse].ok(
@@ -91,8 +88,8 @@ async def join_meeting_room(
 )
 async def create_scheduled_meeting(
     payload: ScheduledMeetingCreateRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[MeetingSummary]:
     result = await schedule_meeting(payload, user, session)
     return ApiResponse[MeetingSummary].ok(
@@ -106,8 +103,8 @@ async def create_scheduled_meeting(
 async def list_meeting_rooms(
     response: Response,
     status: MeetingStatus,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
     page: Annotated[int, Query(ge=1, le=10_000)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> ApiResponse[MeetingListResponse]:
@@ -120,10 +117,10 @@ async def list_meeting_rooms(
 @router.post("/meetings/{meeting_id}/start", response_model=ApiResponse[MeetingStartResponse])
 async def start_meeting_room(
     meeting_id: UUID,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    redis: Annotated[Redis, Depends(get_redis)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    user: CurrentUser,
+    session: DbSession,
+    redis: RedisDep,
+    settings: SettingsDep,
 ) -> ApiResponse[MeetingStartResponse]:
     result = await start_scheduled_meeting(meeting_id, user, session, redis, settings)
     return ApiResponse[MeetingStartResponse].ok(
@@ -135,8 +132,8 @@ async def start_meeting_room(
 @router.post("/meetings/{meeting_id}/end", response_model=ApiResponse[MeetingSummary])
 async def end_meeting_room(
     meeting_id: UUID,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[MeetingSummary]:
     result = await end_scheduled_meeting(meeting_id, user, session)
     return ApiResponse[MeetingSummary].ok(

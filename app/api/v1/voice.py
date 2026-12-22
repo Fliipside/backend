@@ -2,21 +2,16 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
-    get_ai_client,
-    get_current_user,
-    get_object_storage,
-    get_settings_from_app,
+    AIClientDep,
+    CurrentUser,
+    DbSession,
+    SettingsDep,
+    StorageDep,
     get_voice_analysis_queue,
 )
-from app.clients.ai import AIServiceClient
 from app.clients.job_queue import RedisJobQueue
-from app.clients.storage import ObjectStorage
-from app.core.config import Settings
-from app.db.session import get_db_session
-from app.models.user import User
 from app.schemas.response import ApiResponse
 from app.schemas.voice import (
     VoiceAnalysisCreateResponse,
@@ -37,10 +32,10 @@ router = APIRouter()
 @router.post("/enroll", response_model=ApiResponse[VoiceEnrollResponse])
 async def enroll(
     file: Annotated[UploadFile, File()],
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    ai_client: Annotated[AIServiceClient, Depends(get_ai_client)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    user: CurrentUser,
+    session: DbSession,
+    ai_client: AIClientDep,
+    settings: SettingsDep,
 ) -> ApiResponse[VoiceEnrollResponse]:
     result = await enroll_voice(file, user, session, ai_client, settings)
     return ApiResponse[VoiceEnrollResponse].ok(data=result)
@@ -53,11 +48,11 @@ async def enroll(
 )
 async def create_analysis(
     file: Annotated[UploadFile, File()],
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-    storage: Annotated[ObjectStorage, Depends(get_object_storage)],
+    user: CurrentUser,
+    session: DbSession,
+    storage: StorageDep,
     queue: Annotated[RedisJobQueue, Depends(get_voice_analysis_queue)],
-    settings: Annotated[Settings, Depends(get_settings_from_app)],
+    settings: SettingsDep,
     # Read as plain text and checked in the service, so a bad value is a 400
     # with a message that names the field.
     customer_id: Annotated[str | None, Form()] = None,
@@ -90,8 +85,8 @@ async def create_analysis(
 )
 async def list_analyses(
     response: Response,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
     page: Annotated[int, Query(ge=1, le=10_000)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 20,
     # customers.id is a 32-bit integer.
@@ -114,8 +109,8 @@ async def list_analyses(
 )
 async def get_analysis(
     job_id: UUID,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[VoiceAnalysisResponse]:
     result = await get_voice_analysis(job_id, user, session)
     return ApiResponse[VoiceAnalysisResponse].ok(data=result)
