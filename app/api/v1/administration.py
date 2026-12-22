@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.core.errors import AppError
+from app.core.errors import AdminForbiddenError
 from app.db.session import get_db_session
 from app.models.user import User
 from app.repositories.administration import list_company_members
@@ -28,13 +28,13 @@ Session = Annotated[AsyncSession, Depends(get_db_session)]
 
 def require_platform_admin(user: CurrentUser) -> User:
     if not user.is_platform_admin:
-        raise AppError(status_code=403, code="ADMIN_FORBIDDEN", message="관리자 권한이 필요합니다.")
+        raise AdminForbiddenError
     return user
 
 
 def require_company_admin(user: CurrentUser) -> User:
     if user.company_id is None or not user.is_company_admin:
-        raise AppError(status_code=403, code="ADMIN_FORBIDDEN", message="관리자 권한이 필요합니다.")
+        raise AdminForbiddenError
     return user
 
 

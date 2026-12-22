@@ -12,13 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.router import router as api_router
 from app.core.config import Settings, get_settings
-from app.core.errors import (
-    AIServiceBadResponseError,
-    AIServiceConnectionError,
-    AIServiceTimeoutError,
-    AIServiceUpstreamError,
-    AppError,
-)
+from app.core.errors import AIServiceError, AppError
 from app.schemas.response import ApiResponse
 from app.db.session import verify_database_connection
 from app.middleware.request_logging import register_request_logging_middleware
@@ -118,55 +112,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers=exc.headers,
         )
 
-    @app.exception_handler(AIServiceConnectionError)
-    async def ai_connection_error_handler(
+    @app.exception_handler(AIServiceError)
+    async def ai_service_error_handler(
         _request: Request,
-        _exc: AIServiceConnectionError,
+        exc: AIServiceError,
     ) -> JSONResponse:
         return JSONResponse(
-            status_code=503,
+            status_code=exc.response_status,
             content=create_error_content(
-                code="AI_SERVICE_UNAVAILABLE",
-                message="AI service is unavailable",
-            ),
-        )
-
-    @app.exception_handler(AIServiceTimeoutError)
-    async def ai_timeout_error_handler(
-        _request: Request,
-        _exc: AIServiceTimeoutError,
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=504,
-            content=create_error_content(
-                code="AI_SERVICE_TIMEOUT",
-                message="AI service request timed out",
-            ),
-        )
-
-    @app.exception_handler(AIServiceUpstreamError)
-    async def ai_upstream_error_handler(
-        _request: Request,
-        _exc: AIServiceUpstreamError,
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=502,
-            content=create_error_content(
-                code="AI_SERVICE_ERROR",
-                message="AI service returned an error",
-            ),
-        )
-
-    @app.exception_handler(AIServiceBadResponseError)
-    async def ai_bad_response_error_handler(
-        _request: Request,
-        _exc: AIServiceBadResponseError,
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=502,
-            content=create_error_content(
-                code="AI_SERVICE_BAD_RESPONSE",
-                message="AI service returned an invalid response",
+                code=exc.response_code,
+                message=exc.response_message,
             ),
         )
 
