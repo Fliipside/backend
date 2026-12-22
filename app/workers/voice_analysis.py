@@ -6,6 +6,7 @@ Run exactly one worker process. The ai service runs one inference at a time,
 and this worker handles jobs one by one.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import signal
@@ -17,6 +18,7 @@ from uuid import UUID
 import httpx
 from pydantic import ValidationError
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.clients.ai import AIServiceClient, unwrap_ai_data
@@ -201,9 +203,16 @@ class VoiceAnalysisWorker:
         job_id = await self._queue.dequeue(timeout_seconds)
         if job_id is None:
             return False
+        try:
+            job_uuid = UUID(job_id)
+        except ValueError:
+            # Retrying could never make it valid.
+            logger.warning("Discarding invalid voice analysis queue entry %r", job_id)
+            await self._queue.ack(job_id)
+            return True
 
         try:
-            outcome = await self.process(UUID(job_id))
+            outcome = await self.process(job_uuid)
         except Exception:
             # DB errors and the like: try again later and keep this loop alive.
             logger.exception("Voice analysis job %s crashed", job_id)
@@ -220,9 +229,19 @@ class VoiceAnalysisWorker:
         return True
 
     async def run(self, stop: asyncio.Event) -> None:
-        await self.reconcile()
+        reconciled = False
         while not stop.is_set():
-            await self.run_once()
+            try:
+                if not reconciled:
+                    await self.reconcile()
+                    reconciled = True
+                await self.run_once()
+            except RedisError:
+                logger.warning("Voice analysis Redis unavailable; retrying", exc_info=True)
+                # Redis may have restarted empty, so put unfinished jobs back once it returns.
+                reconciled = False
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), DEQUEUE_TIMEOUT_SECONDS)
 
     async def process(self, job_id: UUID) -> JobOutcome:
         settings = self._settings
