@@ -8,7 +8,7 @@ import fakeredis
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings
@@ -25,7 +25,7 @@ from tests.conftest import (
     FakeAIClient,
     FakeObjectStorage,
     ai_ok,
-    mark_email_verified,
+    auth_header,
 )
 
 
@@ -86,26 +86,6 @@ def client(
         app.state.object_storage = fake_storage
         app.state.ai_client = ai_client
         yield test_client
-
-
-def auth_header(client: TestClient, email: str = "user@example.com") -> dict[str, str]:
-    mark_email_verified(client, email)
-    client.post(
-        "/api/v1/auth/signup",
-        json={
-            "email": email,
-            "password": "password1234",
-            "nickname": "tester",
-            "name": "홍길동",
-            "phone": "010-1234-5678",
-            "company": "Flipside",
-        },
-    )
-    response = client.post(
-        "/api/v1/auth/login",
-        json={"email": email, "password": "password1234"},
-    )
-    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
 
 
 ANALYSES_PATH = "/api/v1/voice/analyses"
@@ -378,6 +358,71 @@ def test_create_analysis_storage_failure_creates_no_rows(
     assert response.json()["code"] == "STORAGE_UNAVAILABLE"
     assert run(fetch_all(sessionmaker, VoiceAnalysisJob)) == []
     assert run(fetch_all(sessionmaker, Interaction)) == []
+
+
+def test_create_analysis_removes_recording_when_commit_fails(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+    fake_storage: FakeObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail(*_args, **_kwargs) -> None:
+        raise RuntimeError("db down")
+
+    headers = auth_header(client)
+    customer_id = create_customer(client, headers)
+    monkeypatch.setattr(AsyncSession, "commit", fail)
+
+    with pytest.raises(RuntimeError):
+        upload_analysis(client, headers, customer_id=str(customer_id))
+
+    assert fake_storage.objects == {}
+    assert run(fetch_all(sessionmaker, VoiceAnalysisJob)) == []
+    assert run(fetch_all(sessionmaker, Interaction)) == []
+
+
+def test_create_analysis_keeps_recording_when_commit_is_saved_but_raises(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+    fake_storage: FakeObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = auth_header(client)
+    customer_id = create_customer(client, headers)
+    real_commit = AsyncSession.commit
+
+    async def commit_then_raise(session: AsyncSession) -> None:
+        # The database saved the rows but the reply never arrived.
+        await real_commit(session)
+        raise RuntimeError("connection lost after commit")
+
+    monkeypatch.setattr(AsyncSession, "commit", commit_then_raise)
+
+    with pytest.raises(RuntimeError):
+        upload_analysis(client, headers, customer_id=str(customer_id))
+
+    [job] = run(fetch_all(sessionmaker, VoiceAnalysisJob))
+    assert job.object_key in fake_storage.objects
+
+
+def test_create_analysis_keeps_recording_when_save_cannot_be_checked(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+    fake_storage: FakeObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail(*_args, **_kwargs) -> None:
+        raise RuntimeError("db down")
+
+    headers = auth_header(client)
+    customer_id = create_customer(client, headers)
+    monkeypatch.setattr(AsyncSession, "commit", fail)
+    monkeypatch.setattr(AsyncSession, "rollback", fail)
+
+    with pytest.raises(RuntimeError):
+        upload_analysis(client, headers, customer_id=str(customer_id))
+
+    assert len(fake_storage.objects) == 1
 
 
 def test_analysis_requires_authentication(client: TestClient) -> None:

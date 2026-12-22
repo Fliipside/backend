@@ -1,11 +1,8 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Path, status
 
-from app.api.deps import get_current_user
-from app.db.session import get_db_session
-from app.models.user import User
+from app.api.deps import CurrentUser, DbSession
 from app.schemas.customer import (
     CustomerCreateRequest,
     CustomerImportRequest,
@@ -42,8 +39,8 @@ CustomerId = Annotated[int, Path(ge=1, le=2**31 - 1)]
 )
 async def create(
     payload: CustomerCreateRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[CustomerResponse]:
     result = await create_customer(payload, user, session)
     return ApiResponse[CustomerResponse].ok(
@@ -55,8 +52,8 @@ async def create(
 
 @router.get("", response_model=ApiResponse[CustomerListResponse])
 async def list_all(
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[CustomerListResponse]:
     result = await list_customers(user, session)
     return ApiResponse[CustomerListResponse].ok(data=result)
@@ -65,8 +62,8 @@ async def list_all(
 @router.get("/{customer_id}", response_model=ApiResponse[CustomerResponse])
 async def get(
     customer_id: CustomerId,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[CustomerResponse]:
     result = await get_customer(customer_id, user, session)
     return ApiResponse[CustomerResponse].ok(data=result)
@@ -76,8 +73,8 @@ async def get(
 async def update(
     customer_id: CustomerId,
     payload: CustomerUpdateRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[CustomerResponse]:
     result = await update_customer(customer_id, payload, user, session)
     return ApiResponse[CustomerResponse].ok(
@@ -89,8 +86,8 @@ async def update(
 @router.post("/import", response_model=ApiResponse[CustomerImportResponse])
 async def import_all(
     payload: CustomerImportRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[CustomerImportResponse]:
     result = await import_customers(payload, user, session)
     return ApiResponse[CustomerImportResponse].ok(
@@ -102,8 +99,8 @@ async def import_all(
 @router.delete("/{customer_id}", response_model=ApiResponse[None])
 async def delete(
     customer_id: CustomerId,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[None]:
     await delete_customer(customer_id, user, session)
     return ApiResponse[None].ok(message="고객이 삭제되었습니다.")
@@ -112,8 +109,8 @@ async def delete(
 @router.get("/{customer_id}/deals", response_model=ApiResponse[DealListResponse])
 async def deals(
     customer_id: CustomerId,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[DealListResponse]:
     result = await list_deals(customer_id, user, session)
     return ApiResponse[DealListResponse].ok(data=result)
@@ -127,8 +124,8 @@ async def deals(
 async def add_deal(
     customer_id: CustomerId,
     payload: DealCreateRequest,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: CurrentUser,
+    session: DbSession,
 ) -> ApiResponse[DealResponse]:
     result = await create_deal(customer_id, payload, user, session)
     return ApiResponse[DealResponse].ok(

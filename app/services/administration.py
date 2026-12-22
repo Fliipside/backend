@@ -2,7 +2,12 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import AccountNotFoundError, AppError, InactiveUserError
+from app.core.errors import (
+    AccountNotFoundError,
+    AdminForbiddenError,
+    CompanyNotFoundError,
+    InactiveUserError,
+)
 from app.models.administration import AdminAuditEvent, Company
 from app.repositories.administration import lock_member, lock_members
 from app.repositories.team_record import assign_legacy_records_to_company
@@ -29,11 +34,11 @@ async def update_membership(
     is_company_admin: bool,
 ) -> CompanyMember:
     if await session.get(Company, company_id) is None:
-        raise AppError(status_code=404, code="COMPANY_NOT_FOUND", message="회사를 찾을 수 없습니다.")
+        raise CompanyNotFoundError
 
     member = await lock_member(session, user_id)
     if member is None:
-        raise AppError(status_code=404, code="ACCOUNT_NOT_FOUND", message="일치하는 회원 정보가 없습니다.")
+        raise AccountNotFoundError
 
     previous_company = member.company_id
     previous_admin = member.is_company_admin
@@ -77,9 +82,9 @@ async def update_team_membership(
         else actor.is_company_admin and actor.company_id == company_id
     )
     if not authorized:
-        raise AppError(status_code=403, code="ADMIN_FORBIDDEN", message="관리자 권한이 필요합니다.")
+        raise AdminForbiddenError
     if platform_scope and await session.get(Company, company_id) is None:
-        raise AppError(status_code=404, code="COMPANY_NOT_FOUND", message="회사를 찾을 수 없습니다.")
+        raise CompanyNotFoundError
 
     member = locked.get(user_id)
     if member is None or member.company_id != company_id:

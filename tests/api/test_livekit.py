@@ -1,39 +1,23 @@
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import uuid4
 
 import fakeredis
 import jwt
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import Settings
-from app.db.base import Base
 from app.main import create_app
 from app.services import livekit as livekit_service
-from tests.conftest import mark_email_verified
+from tests.conftest import auth_header
 
 
 LIVEKIT_URL = "wss://livekit.example.com"
 LIVEKIT_API_KEY = "APItestkey"
 LIVEKIT_API_SECRET = "test-livekit-secret-with-enough-length-1234"
 TOKEN_URL = "/api/v1/livekit/token"
-
-
-@pytest.fixture
-def sessionmaker(tmp_path: Path) -> async_sessionmaker:
-    path = tmp_path / "livekit.db"
-    engine = create_engine(f"sqlite:///{path}")
-    Base.metadata.create_all(engine)
-    engine.dispose()
-    return async_sessionmaker(
-        create_async_engine(f"sqlite+aiosqlite:///{path}", poolclass=NullPool),
-        expire_on_commit=False,
-    )
 
 
 def make_client(
@@ -78,26 +62,6 @@ def unconfigured_client(sessionmaker: async_sessionmaker) -> Iterator[TestClient
         livekit_api_key="",
         livekit_api_secret="",
     )
-
-
-def auth_header(client: TestClient, email: str = "user@example.com") -> dict[str, str]:
-    mark_email_verified(client, email)
-    client.post(
-        "/api/v1/auth/signup",
-        json={
-            "email": email,
-            "password": "password1234",
-            "nickname": "tester",
-            "name": "홍길동",
-            "phone": "010-1234-5678",
-            "company": "Flipside",
-        },
-    )
-    response = client.post(
-        "/api/v1/auth/login",
-        json={"email": email, "password": "password1234"},
-    )
-    return {"Authorization": f"Bearer {response.json()['data']['access_token']}"}
 
 
 def decode(token: str) -> dict:

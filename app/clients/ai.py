@@ -1,3 +1,4 @@
+import math
 from typing import Any, BinaryIO, Mapping
 
 import httpx
@@ -129,4 +130,12 @@ def _retry_after(response: httpx.Response) -> float | None:
         seconds = float(value)
     except ValueError:
         return None
-    return seconds if seconds >= 0 else None
+    # inf would postpone the job forever; nan fails the comparison.
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def unwrap_ai_data(payload: dict[str, object]) -> object:
+    """Return data from the ai ApiResponse(success, code, message, data)."""
+    if payload.get("success") is not True or "data" not in payload:
+        raise AIServiceBadResponseError
+    return payload["data"]

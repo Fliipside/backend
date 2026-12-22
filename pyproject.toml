@@ -28,7 +28,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "aiosqlite>=0.20,<1", "fakeredis[lua]>=2.23,<3"]
+dev = ["pytest>=8,<10", "aiosqlite>=0.20,<1", "fakeredis[lua]>=2.23,<3", "ruff>=0.17,<0.18"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.ruff.lint]
+# ruff 버전마다 기본 규칙이 달라질 수 있어 명시한다.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# env.py는 모델 등록용 import, merge 리비전은 alembic이 만든 빈 import를 가진다.
+"migrations/**" = ["F401"]

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.ai import AIServiceClient
+from app.clients.ai import AIServiceClient, unwrap_ai_data
 from app.core.errors import AppError, InvalidRequestError
 from app.models.memory import CustomerMemory
 from app.models.user import User
@@ -21,7 +21,6 @@ from app.repositories.interaction import list_interactions_between
 from app.repositories.memory import list_customer_memories
 from app.repositories.team_record import list_shared_record_ids
 from app.schemas.memory_view import CalendarItem, CalendarResponse, NextAction, NextActionListResponse
-from app.services.voice import unwrap_ai_data
 
 
 # Same as ai: due dates and "today" are Korean days.

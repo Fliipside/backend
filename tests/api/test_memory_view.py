@@ -1,7 +1,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
@@ -11,8 +11,8 @@ from app.api.v1.memory_view import get_now
 from app.models.interaction import Interaction
 from app.models.memory import CustomerMemory
 from app.models.user import User
-from tests.api.test_customer import auth_header, client, create, sessionmaker  # noqa: F401
-from tests.conftest import ai_ok
+from tests.api.test_customer import create
+from tests.conftest import ai_ok, auth_header
 
 
 KST = timezone(timedelta(hours=9))

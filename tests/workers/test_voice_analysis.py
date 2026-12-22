@@ -25,6 +25,7 @@ from app.models.interaction import Interaction
 from app.models.memory import MemoryIngestJob
 from app.models.user import User
 from app.models.voice import VoiceAnalysisJob, Voiceprint
+from app.workers import voice_analysis
 from app.workers.voice_analysis import VoiceAnalysisWorker
 from tests.conftest import ANALYSIS_DATA, VOICEPRINT, FakeAIClient, FakeObjectStorage, ai_ok
 
@@ -647,5 +648,53 @@ def test_processing_a_succeeded_job_again_adds_nothing(sessionmaker) -> None:
         assert len(ai_client.calls) == 1
         assert len(await memory_jobs(sessionmaker)) == 1
         assert len(await queued_ids(worker._memory_queue)) == 1
+
+    asyncio.run(run_test())
+
+
+def test_run_once_discards_invalid_queue_entry(sessionmaker) -> None:
+    async def run_test() -> None:
+        ai_client = FakeAIClient(ai_ok(ANALYSIS_DATA))
+        worker = make_worker(sessionmaker, FakeObjectStorage(), ai_client)
+        await worker._queue.enqueue("not-a-uuid")
+
+        assert await worker.run_once(timeout_seconds=0.1) is True
+
+        assert not await worker._queue.contains("not-a-uuid")
+        assert ai_client.calls == []
+
+    asyncio.run(run_test())
+
+
+def test_run_survives_redis_outage_and_reconciles_again(sessionmaker, monkeypatch) -> None:
+    monkeypatch.setattr(voice_analysis, "DEQUEUE_TIMEOUT_SECONDS", 0.01)
+
+    async def run_test() -> None:
+        worker = make_worker(sessionmaker, FakeObjectStorage(), FakeAIClient(ai_ok(ANALYSIS_DATA)))
+        stop = asyncio.Event()
+        dequeues = 0
+        reconciles = 0
+        real_reconcile = worker.reconcile
+
+        async def reconcile() -> None:
+            nonlocal reconciles
+            reconciles += 1
+            await real_reconcile()
+
+        async def dequeue(_timeout: float) -> str | None:
+            nonlocal dequeues
+            dequeues += 1
+            if dequeues == 1:
+                raise RedisConnectionError("redis down")
+            stop.set()
+            return None
+
+        worker.reconcile = reconcile
+        worker._queue.dequeue = dequeue
+
+        await worker.run(stop)
+
+        assert dequeues == 2
+        assert reconciles == 2
 
     asyncio.run(run_test())

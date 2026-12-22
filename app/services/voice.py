@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.ai import AIServiceClient
+from app.clients.ai import AIServiceClient, unwrap_ai_data
 from app.clients.job_queue import RedisJobQueue
 from app.clients.storage import ObjectStorage
 from app.core.config import Settings
@@ -44,7 +44,7 @@ from app.schemas.voice import (
     VoiceAnalysisSummary,
     VoiceEnrollResponse,
 )
-from app.services.upload import measure_upload
+from app.services.upload import discard_unsaved_upload, measure_upload
 
 
 logger = logging.getLogger(__name__)
@@ -65,13 +65,6 @@ class InteractionInput:
     kind: str
     title: str
     occurred_at: datetime
-
-
-def unwrap_ai_data(payload: dict[str, object]) -> object:
-    """Return data from the ai ApiResponse(success, code, message, data)."""
-    if payload.get("success") is not True or "data" not in payload:
-        raise AIServiceBadResponseError
-    return payload["data"]
 
 
 async def enroll_voice(
@@ -156,26 +149,31 @@ async def create_voice_analysis(
         logger.exception("Failed to upload recording to object storage")
         raise StorageUnavailableError from exc
 
-    # The interaction and the job are committed together.
-    interaction = await interaction_repository.create_interaction(
-        session,
-        customer_id=customer.id,
-        owner_user_id=user.id,
-        kind=interaction_input.kind,
-        title=interaction_input.title,
-        occurred_at=interaction_input.occurred_at,
-    )
-    job = await voice_repository.create_voice_analysis_job(
-        session,
-        job_id=job_id,
-        user_id=user.id,
-        interaction_id=interaction.id,
-        object_key=object_key,
-        original_filename=filename[:255],
-        content_type=(file.content_type or None) and file.content_type[:100],
-        file_size=size,
-    )
-    await session.commit()
+    try:
+        # The interaction and the job are committed together.
+        interaction = await interaction_repository.create_interaction(
+            session,
+            customer_id=customer.id,
+            owner_user_id=user.id,
+            kind=interaction_input.kind,
+            title=interaction_input.title,
+            occurred_at=interaction_input.occurred_at,
+        )
+        job = await voice_repository.create_voice_analysis_job(
+            session,
+            job_id=job_id,
+            user_id=user.id,
+            interaction_id=interaction.id,
+            object_key=object_key,
+            original_filename=filename[:255],
+            content_type=(file.content_type or None) and file.content_type[:100],
+            file_size=size,
+        )
+        await session.commit()
+    except Exception:
+        # Otherwise no row would point at the uploaded recording and nobody could delete it later.
+        await discard_unsaved_upload(session, storage, VoiceAnalysisJob, job_id, object_key)
+        raise
 
     try:
         await queue.enqueue(str(job.id))
