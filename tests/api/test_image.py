@@ -281,6 +281,29 @@ def test_upload_keeps_file_when_failure_happens_after_commit(
     assert image.object_key in fake_storage.objects
 
 
+def test_upload_keeps_file_when_commit_is_saved_but_raises(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+    fake_storage: FakeObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = auth_header(client)
+    real_commit = AsyncSession.commit
+
+    async def commit_then_raise(session: AsyncSession) -> None:
+        # The database saved the row but the reply never arrived.
+        await real_commit(session)
+        raise RuntimeError("connection lost after commit")
+
+    monkeypatch.setattr(AsyncSession, "commit", commit_then_raise)
+
+    with pytest.raises(RuntimeError):
+        upload(client, headers)
+
+    [image] = stored_images(sessionmaker)
+    assert image.object_key in fake_storage.objects
+
+
 def test_upload_removes_file_when_commit_fails(
     client: TestClient,
     sessionmaker: async_sessionmaker,

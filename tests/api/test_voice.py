@@ -401,6 +401,50 @@ def test_create_analysis_removes_recording_when_commit_fails(
     assert run(fetch_all(sessionmaker, Interaction)) == []
 
 
+def test_create_analysis_keeps_recording_when_commit_is_saved_but_raises(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+    fake_storage: FakeObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = auth_header(client)
+    customer_id = create_customer(client, headers)
+    real_commit = AsyncSession.commit
+
+    async def commit_then_raise(session: AsyncSession) -> None:
+        # The database saved the rows but the reply never arrived.
+        await real_commit(session)
+        raise RuntimeError("connection lost after commit")
+
+    monkeypatch.setattr(AsyncSession, "commit", commit_then_raise)
+
+    with pytest.raises(RuntimeError):
+        upload_analysis(client, headers, customer_id=str(customer_id))
+
+    [job] = run(fetch_all(sessionmaker, VoiceAnalysisJob))
+    assert job.object_key in fake_storage.objects
+
+
+def test_create_analysis_keeps_recording_when_save_cannot_be_checked(
+    client: TestClient,
+    sessionmaker: async_sessionmaker,
+    fake_storage: FakeObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail(*_args, **_kwargs) -> None:
+        raise RuntimeError("db down")
+
+    headers = auth_header(client)
+    customer_id = create_customer(client, headers)
+    monkeypatch.setattr(AsyncSession, "commit", fail)
+    monkeypatch.setattr(AsyncSession, "rollback", fail)
+
+    with pytest.raises(RuntimeError):
+        upload_analysis(client, headers, customer_id=str(customer_id))
+
+    assert len(fake_storage.objects) == 1
+
+
 def test_analysis_requires_authentication(client: TestClient) -> None:
     response = upload(client, ANALYSES_PATH, {}, data={"customer_id": "1"})
 

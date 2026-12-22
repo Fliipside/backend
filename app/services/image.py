@@ -17,7 +17,7 @@ from app.models.image import Image
 from app.models.user import User
 from app.repositories import image as image_repository
 from app.schemas.image import ImageResponse
-from app.services.upload import measure_upload
+from app.services.upload import discard_unsaved_upload, measure_upload
 
 
 logger = logging.getLogger(__name__)
@@ -75,11 +75,8 @@ async def create_image(
         response = _to_response(image, storage, settings)
         await session.commit()
     except Exception:
-        # No row points at the uploaded file, so nobody could ever delete it later.
-        try:
-            await storage.delete(object_key)
-        except ObjectStorageError:
-            logger.exception("Failed to remove orphan image %s", object_key)
+        # Otherwise no row would point at the uploaded file and nobody could delete it later.
+        await discard_unsaved_upload(session, storage, Image, image_id, object_key)
         raise
 
     return response
