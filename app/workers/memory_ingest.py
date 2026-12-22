@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import math
 import signal
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -67,8 +66,7 @@ def ai_failure(exc: AIServiceError | ValidationError) -> tuple[str, bool, float 
     if isinstance(exc, AIServiceUpstreamError):
         code = (exc.code or "AI_SERVICE_ERROR")[:64]
         retryable = (exc.status_code == 429 or 500 <= exc.status_code < 600) and not code.endswith("_NOT_CONFIGURED")
-        delay = exc.retry_after_seconds
-        return code, retryable, delay if delay is not None and math.isfinite(delay) else None
+        return code, retryable, exc.retry_after_seconds
     if isinstance(exc, AIServiceTimeoutError):
         return "AI_SERVICE_TIMEOUT", True, None
     if isinstance(exc, AIServiceConnectionError):

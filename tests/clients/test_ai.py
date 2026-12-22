@@ -380,3 +380,21 @@ def test_memory_methods_send_contract_bodies() -> None:
         ("/memory/graph", {"company": "노바테크",
                            "memory": {"conversations": [], "people": [], "facts": []}}, 30.0),
     ]
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "-1", "Wed, 21 Oct 2026 07:28:00 GMT"])
+def test_unusable_retry_after_is_ignored(value: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code=503, headers={"retry-after": value}, json={"success": False})
+
+    async def run_test() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://ai-service.test",
+            transport=httpx.MockTransport(handler),
+        ) as http_client:
+            with pytest.raises(AIServiceUpstreamError) as exc_info:
+                await AIServiceClient(http_client).post_json("voice/analyze", payload={})
+
+        assert exc_info.value.retry_after_seconds is None
+
+    asyncio.run(run_test())
