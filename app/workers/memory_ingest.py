@@ -20,7 +20,6 @@ from app.clients.ai import AIServiceClient
 from app.clients.job_queue import RedisJobQueue
 from app.core.config import Settings, get_settings
 from app.core.errors import (
-    AIServiceBadResponseError,
     AIServiceConnectionError,
     AIServiceError,
     AIServiceTimeoutError,
